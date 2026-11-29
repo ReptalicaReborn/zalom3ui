@@ -71,6 +71,7 @@ private object Routes {
     const val SHARE = "share"
     const val SETTINGS = "settings"
     const val CHAT_INFO = "chat_info"
+    const val SAVED_MESSAGES = "saved_messages"
 }
 
 @Composable
@@ -289,6 +290,7 @@ private fun AppNav(vm: AppViewModel) {
                     onContacts = { nav.navigate(Routes.CONTACTS) },
                     onReconnect = vm::reconnectZalo,
                     onSettings = { nav.navigate(Routes.SETTINGS) },
+                    onSavedMessages = { nav.navigate(Routes.SAVED_MESSAGES) },
                     onMarkAllRead = vm::markAllRead,
                     onPin = { thread, pinned -> vm.setPinned(thread.ref, pinned) },
                     onMute = { thread, option -> vm.setMuted(thread.ref, option) },
@@ -696,6 +698,15 @@ private fun AppNav(vm: AppViewModel) {
                 },
             )
         }
+        screen(Routes.SAVED_MESSAGES, nav) {
+            SavedMessagesScreen(
+                onBack = { nav.safePopBackStack(Routes.SAVED_MESSAGES) },
+                onOpen = { item ->
+                    vm.openChatAtMessage(item.threadRef, item.chatName, item.id)
+                    goToChat()
+                },
+            )
+        }
         screen(Routes.SETTINGS, nav) {
             val state by vm.state.collectAsStateWithLifecycle()
             val reducedMotionPref by vm.reducedMotion.collectAsStateWithLifecycle()
@@ -733,6 +744,7 @@ private fun AppNav(vm: AppViewModel) {
                     nav.popBackStack(Routes.HOME, inclusive = false)
                 },
                 onSyncHistory = vm::startHistorySync,
+                onOpenSavedMessages = { nav.navigate(Routes.SAVED_MESSAGES) },
                 onShareCallLog = { vm.shareCallLog { log -> scope.launch { QrActions.shareCallLog(context, log) } } },
                 onClearCallLog = vm::clearCallLog,
                 onShareStartupLog = {

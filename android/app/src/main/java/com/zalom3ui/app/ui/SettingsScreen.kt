@@ -169,6 +169,7 @@ fun SettingsScreen(
     perfLog: Boolean = false,
     onPerfLog: (Boolean) -> Unit = {},
     onSyncHistory: () -> Unit = {},
+    onOpenSavedMessages: () -> Unit = {},
 ) {
     var onDevice by rememberSaveable { mutableStateOf(current.onDevice) }
     var serverUrl by rememberSaveable { mutableStateOf(current.serverUrl) }
@@ -614,7 +615,7 @@ fun SettingsScreen(
                             ),
                         )
                     }
-                    SettingsPage.EXTRAS -> ExtrasSettings()
+                    SettingsPage.EXTRAS -> ExtrasSettings(onOpenSavedMessages)
                     SettingsPage.ACCOUNT -> {
                         val accountItems = buildList<@Composable () -> Unit> {
                             if (current.onDevice) {
