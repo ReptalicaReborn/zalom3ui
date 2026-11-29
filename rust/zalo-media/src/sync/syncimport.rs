@@ -729,6 +729,60 @@ pub fn is_outgoing(
     false
 }
 
+/// The message content built from a row's first BinNet attachment (title, href, params, ...).
+fn attach_content(row_text: &str, a: &BinNetAttachment, sticker: bool) -> Map<String, Value> {
+    let mut obj = Map::new();
+    let title = if !a.title.is_empty() {
+        a.title.clone()
+    } else if !is_placeholder_caption(row_text) {
+        row_text.to_string()
+    } else {
+        String::new()
+    };
+    obj.insert("title".into(), Value::String(title));
+    obj.insert("href".into(), Value::String(a.href.clone()));
+    obj.insert("thumb".into(), Value::String(a.thumb.clone()));
+    obj.insert("description".into(), Value::String(a.description.clone()));
+    obj.insert("action".into(), Value::String(a.action.clone()));
+    obj.insert("params".into(), Value::String(a.params.clone()));
+    obj.insert("type".into(), Value::String(a.r#type.clone()));
+    if sticker {
+        obj.insert("id".into(), json!(a.id));
+        obj.insert("catId".into(), json!(a.cat_id));
+    }
+    obj
+}
+
+/// True when a poll's content names its poll, at the top level or inside `params` (a JSON string
+/// or an object): the places a live poll message is read from.
+fn has_poll_id(content: &Map<String, Value>) -> bool {
+    let positive = |v: Option<&Value>| match v {
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n > 0.0),
+        Some(Value::String(s)) => s.parse::<i64>().is_ok_and(|n| n > 0),
+        _ => false,
+    };
+    if positive(content.get("poll_id")) || positive(content.get("pollId")) {
+        return true;
+    }
+    let params = match content.get("params") {
+        Some(Value::String(s)) => json_object(s),
+        Some(Value::Object(m)) => m.clone(),
+        _ => return false,
+    };
+    positive(params.get("pollId")) || positive(params.get("poll_id"))
+}
+
+/// A poll row's content. The row text is the content JSON; when that has no poll id, the BinNet
+/// attachment (title, action, params: the fields a live poll message has) is tried instead.
+fn row_poll_content(row: &BackupRow) -> Option<Map<String, Value>> {
+    let from_text = json_object(&row.text);
+    if has_poll_id(&from_text) {
+        return Some(from_text);
+    }
+    let from_attach = attach_content(&row.text, row.bin.attachs.first()?, false);
+    has_poll_id(&from_attach).then_some(from_attach)
+}
+
 /// Normalized raw message payload ready for `zalo_server::store::normalize_message`.
 #[derive(Debug, Clone)]
 pub struct ConvertedMessage {
@@ -838,7 +892,8 @@ where
 
         let msg_type = type_name(row.msg_type);
         let content: Value = if row.msg_type == 26 {
-            Value::Object(json_object(&row.text))
+            // With no poll id anywhere the row is kept as it is and shows as a plain "[Poll]".
+            Value::Object(row_poll_content(row).unwrap_or_else(|| json_object(&row.text)))
         } else if msg_type == "webchat" || bin.attachs.is_empty() {
             let body = if !row.text.is_empty() {
                 row.text.as_str()
@@ -853,27 +908,7 @@ where
             }
             Value::String(body.to_string())
         } else {
-            let a = &bin.attachs[0];
-            let mut obj = Map::new();
-            let title = if !a.title.is_empty() {
-                a.title.clone()
-            } else if !is_placeholder_caption(&row.text) {
-                row.text.clone()
-            } else {
-                String::new()
-            };
-            obj.insert("title".into(), Value::String(title));
-            obj.insert("href".into(), Value::String(a.href.clone()));
-            obj.insert("thumb".into(), Value::String(a.thumb.clone()));
-            obj.insert("description".into(), Value::String(a.description.clone()));
-            obj.insert("action".into(), Value::String(a.action.clone()));
-            obj.insert("params".into(), Value::String(a.params.clone()));
-            obj.insert("type".into(), Value::String(a.r#type.clone()));
-            if msg_type == "chat.sticker" {
-                obj.insert("id".into(), json!(a.id));
-                obj.insert("catId".into(), json!(a.cat_id));
-            }
-            Value::Object(obj)
+            Value::Object(attach_content(&row.text, &bin.attachs[0], msg_type == "chat.sticker"))
         };
 
         if msg_type == "webchat" && content.as_str() == Some("") {

@@ -432,6 +432,15 @@ impl ZaloSession {
             .unwrap_or_default()
     }
 
+    /// Remembers which group a poll lives in (polls only carry their creator), so voting and
+    /// loading details can name its members. Live messages and imported history both call it.
+    pub fn remember_poll_group(&self, poll_id: i64, group_id: &str) {
+        if let Ok(mut s) = self.inner.write() {
+            s.remember_poll_group(poll_id, group_id.to_string());
+            s.invalidate_group_board(group_id);
+        }
+    }
+
     pub fn own_id(&self) -> Option<String> {
         self.inner
             .read()
@@ -1613,10 +1622,7 @@ impl ZaloSession {
 
         if let Some(ref poll) = msg.attachment.as_ref().and_then(|a| a.poll.as_ref()) {
             if msg.thread_kind == ThreadKind::Group {
-                if let Ok(mut s) = self.inner.write() {
-                    s.remember_poll_group(poll.poll_id, msg.thread_id.clone());
-                    s.invalidate_group_board(&msg.thread_id);
-                }
+                self.remember_poll_group(poll.poll_id, &msg.thread_id);
             }
             if poll.event.is_some() {
                 self.broadcast_event(json!({
