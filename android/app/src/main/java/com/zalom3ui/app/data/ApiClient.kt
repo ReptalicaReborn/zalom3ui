@@ -563,6 +563,11 @@ class ApiClient internal constructor(rawTransport: Transport) {
             }
             "message_updated" ->
                 ServerEvent.MessageUpdated(json.decodeFromJsonElement(ChatMessage.serializer(), obj.getValue("message")))
+            "messages_updated" -> ServerEvent.MessagesUpdated(
+                (obj["messages"] as? JsonArray).orEmpty().mapNotNull { m ->
+                    runCatching { json.decodeFromJsonElement(ChatMessage.serializer(), m) }.getOrNull()
+                },
+            )
             "message_deleted" -> ServerEvent.MessageDeleted(obj.threadRef(), obj.string("id"))
             "typing" -> ServerEvent.Typing(obj.threadRef(), obj.string("uid"), obj.string("name"))
             "threads" -> ServerEvent.ThreadsChanged

@@ -258,7 +258,8 @@ The standalone server, and the core inside the app, answer the same API. All end
 
 `GET /ws` is a WebSocket that pushes `status`, `message` (with `notify` and `threadName` when a phone should show it),
 `messages` (`{ "events": [...] }`: up to 200 `message` events that arrived together, such as a replay or a group's
-history, in order), `message_updated` (reactions, recalls, receipts, sticker images), `message_deleted`, `read`, `typing`, `threads`,
+history, in order), `message_updated` (reactions, recalls, receipts, sticker images), `messages_updated`
+(`{ "messages": [...] }`: several messages changed together, such as by one receipt or a frame of reactions), `message_deleted`, `read`, `typing`, `threads`,
 `poll`, `call`, `history_sync` and `upload_progress` events. `upload_progress` reports
 `{ threadKind, threadId, uploadId, sent, total, done }` for each file being sent, at most every 100 ms. `GET
 /ws/call-audio` carries a call's audio and video frames

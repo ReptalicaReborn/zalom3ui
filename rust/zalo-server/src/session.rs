@@ -1240,9 +1240,11 @@ impl ZaloSession {
                 }
             }
             WsEvent::Reactions { reactions, .. } => {
+                let mut changed = Vec::new();
                 for r in reactions {
-                    self.handle_reaction_event(&r);
+                    self.handle_reaction_event(&r, &mut changed);
                 }
+                self.broadcast_messages_updated(changed);
             }
             WsEvent::Typing {
                 thread_type,
@@ -1785,7 +1787,8 @@ impl ZaloSession {
         });
     }
 
-    fn handle_reaction_event(&self, r: &Value) {
+    /// Applies one reaction record; the messages it changed are added to `changed`.
+    fn handle_reaction_event(&self, r: &Value, changed: &mut Vec<StoredMessage>) {
         let Some(data) = r.get("data") else {
             return;
         };
@@ -1806,7 +1809,7 @@ impl ZaloSession {
                     .unwrap_or_default();
                 if !g_msg_id.is_empty() {
                     if let Some(updated) = self.store.apply_reaction(&g_msg_id, &uid_from, r_icon) {
-                        self.broadcast_message_updated(&updated);
+                        changed.push(updated);
                     }
                 }
             }
@@ -1819,6 +1822,7 @@ impl ZaloSession {
         };
         let kind = from_thread_type(thread_type);
         let own_id = self.own_id();
+        let mut changed = Vec::new();
         for item in arr {
             let msg_id = item
                 .get("msgId")
@@ -1846,11 +1850,11 @@ impl ZaloSession {
             }
             .or_else(|| self.store.find_message(&msg_id).map(|m| m.thread_id));
             if let Some(tid) = thread_id {
-                for m in self.store.apply_receipt(kind, &tid, &msg_id, &delivered, &seen) {
-                    self.broadcast_message_updated(&m);
-                }
+                // In a 1:1 chat one receipt covers every earlier message we sent: often dozens.
+                changed.extend(self.store.apply_receipt(kind, &tid, &msg_id, &delivered, &seen));
             }
         }
+        self.broadcast_messages_updated(changed);
     }
 
     fn handle_seen_event(&self, thread_type: ThreadType, data: &Value) {
@@ -1858,6 +1862,7 @@ impl ZaloSession {
             return;
         };
         let own_id = self.own_id();
+        let mut changed = Vec::new();
         for item in arr {
             let msg_id = item
                 .get("msgId")
@@ -1894,9 +1899,7 @@ impl ZaloSession {
                         .filter(|u| own_id.as_deref() != Some(u.as_str()))
                         .collect();
                     if !msg_id.is_empty() && !seen_by.is_empty() {
-                        for m in self.store.apply_seen(ThreadKind::Group, &tid, &msg_id, &seen_by) {
-                            self.broadcast_message_updated(&m);
-                        }
+                        changed.extend(self.store.apply_seen(ThreadKind::Group, &tid, &msg_id, &seen_by));
                     }
                     if is_self {
                         if let Some(msg) = self.store.find_message(&msg_id) {
@@ -1938,16 +1941,17 @@ impl ZaloSession {
                         }));
                         self.broadcast_event(json!({ "type": "threads" }));
                     } else if !msg_id.is_empty() {
-                        for m in self
-                            .store
-                            .apply_seen(ThreadKind::User, &tid, &msg_id, std::slice::from_ref(&tid))
-                        {
-                            self.broadcast_message_updated(&m);
-                        }
+                        changed.extend(self.store.apply_seen(
+                            ThreadKind::User,
+                            &tid,
+                            &msg_id,
+                            std::slice::from_ref(&tid),
+                        ));
                     }
                 }
             }
         }
+        self.broadcast_messages_updated(changed);
     }
 
     async fn load_contacts(&self, client: Arc<dyn ZaloApi>, generation: u64) {
@@ -4464,6 +4468,37 @@ impl ZaloSession {
             "type": "message_updated",
             "message": self.store.to_public(msg),
         }));
+    }
+
+    /// Messages changed together (receipts, reactions): one stays a `message_updated` event, more
+    /// go out as `{"type":"messages_updated","messages":[...]}` (up to [`MAX_MESSAGE_BATCH`] each),
+    /// in order, each message once with its latest state.
+    fn broadcast_messages_updated(&self, changed: Vec<StoredMessage>) {
+        let mut latest: Vec<StoredMessage> = Vec::with_capacity(changed.len());
+        let mut index: HashMap<String, usize> = HashMap::new();
+        for m in changed {
+            match index.get(&m.id) {
+                Some(&i) => latest[i] = m,
+                None => {
+                    index.insert(m.id.clone(), latest.len());
+                    latest.push(m);
+                }
+            }
+        }
+        if let [only] = latest.as_slice() {
+            self.broadcast_message_updated(only);
+            return;
+        }
+        for chunk in latest.chunks(MAX_MESSAGE_BATCH) {
+            let messages: Vec<Value> = chunk
+                .iter()
+                .map(|m| serde_json::to_value(self.store.to_public(m)).unwrap_or(Value::Null))
+                .collect();
+            self.broadcast_event(json!({
+                "type": "messages_updated",
+                "messages": messages,
+            }));
+        }
     }
 
     fn read_credentials(&self) -> Option<Credentials> {

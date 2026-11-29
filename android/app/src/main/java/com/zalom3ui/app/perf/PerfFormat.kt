@@ -123,6 +123,20 @@ object PerfFormat {
     fun lowMemLine(availBytes: Long, thresholdBytes: Long): String =
         "LOWMEM avail=${size(availBytes)} threshold=${size(thresholdBytes)}"
 
+    /** "EVBURST 126 in 2.0s: message_updated=120 poll=4 screen=chat": what a burst of events was made of. */
+    fun evBurstLine(events: Long, windowMs: Double, types: List<Pair<String, Int>>, screen: String): String =
+        buildString {
+            append("EVBURST ").append(events).append(" in ").append(oneDecimal((windowMs / 1000.0).toFloat())).append('s')
+            if (types.isNotEmpty()) {
+                append(':')
+                types.take(EV_BURST_TYPES).forEach { (type, n) -> append(' ').append(type).append('=').append(n) }
+                if (types.size > EV_BURST_TYPES) append(" other=").append(types.drop(EV_BURST_TYPES).sumOf { it.second })
+            }
+            append(" screen=").append(screen.ifBlank { "-" })
+        }
+
+    private const val EV_BURST_TYPES = 5
+
     fun gcHeavyLine(gcPerSec: Float, javaBytes: Long): String =
         "GC-HEAVY gc=${oneDecimal(gcPerSec)}/s java=${mbOfBytes(javaBytes)}MB"
 

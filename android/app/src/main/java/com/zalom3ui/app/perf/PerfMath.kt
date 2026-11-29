@@ -257,3 +257,32 @@ object LogTrim {
         return if (nl in 0 until tail.size - 1) nl + 1 else 0
     }
 }
+
+/**
+ * The `type` of an event from the core, read from its text without parsing it. The core writes object keys in sorted
+ * order, so the top-level `"type"` is the last one: a nested `"type"` (inside a message or a batch) comes before it.
+ */
+fun eventType(text: String): String {
+    val key = "\"type\":\""
+    val at = text.lastIndexOf(key)
+    if (at < 0) return "?"
+    val start = at + key.length
+    val end = text.indexOf('"', start)
+    if (end < 0 || end - start > 40) return "?"
+    return text.substring(start, end).ifEmpty { "?" }
+}
+
+/** Counts strings; [add] and [drain] may run on different threads. */
+class TypeTally {
+    private val counts = HashMap<String, Int>()
+
+    fun add(type: String) {
+        synchronized(counts) { counts[type] = (counts[type] ?: 0) + 1 }
+    }
+
+    /** The counts since the last call, most first (ties by name), and a fresh start. */
+    fun drain(): List<Pair<String, Int>> {
+        val snapshot = synchronized(counts) { counts.toList().also { counts.clear() } }
+        return snapshot.sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
+    }
+}

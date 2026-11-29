@@ -368,6 +368,8 @@ function connect() {
             }
         } else if (event.type === "message_updated") {
             onUpdated(event.message);
+        } else if (event.type === "messages_updated") {
+            for (const m of event.messages || []) onUpdated(m);
         } else if (event.type === "message_deleted") {
             if (isCurrent(event.threadKind, event.threadId)) {
                 state.messages = state.messages.filter((m) => m.id !== event.id);

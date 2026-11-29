@@ -41,4 +41,12 @@ class MessagesEventTest {
         assertTrue(event.notify)
         assertEquals("Team", event.threadName)
     }
+
+    @Test
+    fun messagesUpdated_isParsedAndSkipsUnreadableMessages() {
+        val event = api.parseEvent(
+            """{"messages":[${msg("5", 5000)},{"id":"broken"},${msg("6", 6000)}],"type":"messages_updated"}""",
+        ) as ServerEvent.MessagesUpdated
+        assertEquals(listOf("5", "6"), event.messages.map { it.id })
+    }
 }

@@ -30,7 +30,7 @@ internal class MeteredTransport(
         }
     }
 
-    override fun events(): Flow<String> = delegate.events().onEach { meter.eventReceived(it.length) }
+    override fun events(): Flow<String> = delegate.events().onEach { meter.eventReceived(it) }
 
     private fun bytesSent(body: ApiBody): Long = when (body) {
         ApiBody.None -> 0L

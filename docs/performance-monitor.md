@@ -74,7 +74,7 @@ Counts every request the app makes to the Zalo core, whether it goes in-process 
 - **req/s**: requests finished per second.
 - **avg / max**: how long a request took, from the call to the answer, in milliseconds. This includes waiting for the core to start. Uploads (photos, files, voice) are counted as requests but left out of the latency, because they last as long as the file takes to send.
 - **inflight**: requests that have started and not finished.
-- **ev/s**: events from the core per second (new message, typing, status): what the live connection delivers.
+- **ev/s**: events from the core per second (new message, typing, status): what the live connection delivers. Each part of the app that listens (the screens, and the notification service while *Stay connected* is on) gets its own copy and is counted, so the number is usually twice what the core sent. Messages that arrive together (a replay, a group's history) are one `messages` event, and messages changed together (a read receipt covering many, reactions) one `messages_updated` event.
 - **io**: kilobytes per second sent to and received from the core (`up/down`). It counts characters of the answers and events, not exact bytes, and does not count voice files sent. Use it to compare, not to bill.
 - **errors**: shown in red in the section title when requests failed with an exception (no answer at all). A 4xx or 5xx answer is an answer, not an error.
 
@@ -107,6 +107,7 @@ Other lines mark events:
 | `TRIM RUNNING_LOW` | Android asked the app to free memory (`onTrimMemory`); the level is named. This also logs while the app is in the background, if the process is alive. |
 | `LOWMEM avail=… threshold=…` | Android says the phone is low on memory (at most one per 30 seconds) |
 | `GC-HEAVY gc=6.5/s java=48MB` | 4 or more garbage collections per second (at most one per 10 seconds) |
+| `EVBURST 126 in 2.0s: message_updated=120 poll=4 screen=chat` | 40 or more events in one line's window: how many of each type (the five most, then `other`) |
 
 Nothing in the log is a message, a name, a phone number or a token. It holds counts, times, sizes and the name of the screen.
 

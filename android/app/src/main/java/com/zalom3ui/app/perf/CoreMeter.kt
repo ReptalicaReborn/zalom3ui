@@ -109,6 +109,21 @@ class CoreMeter {
         if (size > 0) bytesDown.addAndGet(size.toLong())
     }
 
+    /** Like the other [eventReceived], and counts its type while [countTypes] is on (the log names a burst's types). */
+    fun eventReceived(text: String) {
+        eventReceived(text.length)
+        if (countTypes) types.add(eventType(text))
+    }
+
+    /** On while the log is: the monitor sets it. Off, an event costs no more than the two counters. */
+    @Volatile
+    var countTypes = false
+
+    private val types = TypeTally()
+
+    /** Events per type since the last call, most first. */
+    fun drainTypes(): List<Pair<String, Int>> = types.drain()
+
     /** The totals since the last call, and a fresh start. */
     fun drain(): CoreTotals = CoreTotals(
         requests = requests.getAndSet(0),

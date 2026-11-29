@@ -965,3 +965,63 @@ async fn a_long_replay_is_split_into_batches_and_none_is_lost() {
     assert_eq!(all[0], "r0");
     assert_eq!(all[449], "r449");
 }
+
+#[tokio::test]
+async fn one_receipt_that_marks_many_sent_messages_is_one_event() {
+    let mut r = rig();
+    for i in 0..30 {
+        r.ingest(incoming(&format!("s{i}"), 1000 + i, json!({ "uidFrom": "me" }), false))
+            .await;
+    }
+    r.drain_events();
+    // Alice saw the newest: in a 1:1 chat that covers all 30 messages I sent.
+    r.session
+        .testing_dispatch(WsEvent::Seen {
+            thread_type: ThreadType::User,
+            data: json!([{ "msgId": "s29", "idTo": "100", "isSelf": false }]),
+        })
+        .await;
+    let events = r.drain_events();
+    assert!(of_type(&events, "message_updated").is_empty());
+    let batches = of_type(&events, "messages_updated");
+    assert_eq!(batches.len(), 1);
+    let messages = batches[0]["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 30);
+    assert_eq!(messages[0]["id"], "s0");
+    assert_eq!(messages[29]["id"], "s29");
+    assert!(messages.iter().all(|m| m["status"] == "seen"));
+
+    // Nothing left to change: no event at all.
+    r.session
+        .testing_dispatch(WsEvent::Seen {
+            thread_type: ThreadType::User,
+            data: json!([{ "msgId": "s29", "idTo": "100", "isSelf": false }]),
+        })
+        .await;
+    let events = r.drain_events();
+    assert!(of_type(&events, "message_updated").is_empty());
+    assert!(of_type(&events, "messages_updated").is_empty());
+}
+
+#[tokio::test]
+async fn reactions_in_one_frame_send_each_message_once_with_its_latest_state() {
+    let mut r = rig();
+    r.ingest(incoming("m1", 1000, json!({}), true)).await;
+    r.drain_events();
+    let reaction = |uid: &str, icon: &str| {
+        json!({ "data": { "uidFrom": uid, "content": { "rMsg": [{ "gMsgID": "m1" }], "rIcon": icon } } })
+    };
+    r.session
+        .testing_dispatch(WsEvent::Reactions {
+            thread_type: ThreadType::Group,
+            reactions: vec![reaction("200", ":>"), reaction("300", ":>")],
+            is_old: false,
+        })
+        .await;
+    let events = r.drain_events();
+    // Both changed m1: one plain update carrying both reactions.
+    assert!(of_type(&events, "messages_updated").is_empty());
+    let updated = of_type(&events, "message_updated");
+    assert_eq!(updated.len(), 1);
+    assert_eq!(updated[0]["message"]["reactions"][0]["count"], 2);
+}
