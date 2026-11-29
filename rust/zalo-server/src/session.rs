@@ -1648,7 +1648,12 @@ impl ZaloSession {
                     "message": public_msg,
                     "notify": notify,
                 });
-                if notify {
+                // Muted is the only reason not to notify: the app may still alert on a keyword.
+                let muted_only = !notify && self.muted_only_at(&public_msg, is_old, now_ms());
+                if muted_only {
+                    payload["muted"] = Value::Bool(true);
+                }
+                if notify || muted_only {
                     if let Some(obj) = payload.as_object_mut() {
                         obj.insert(
                             "threadName".to_string(),
@@ -2738,6 +2743,17 @@ impl ZaloSession {
     /// [`NOTIFY_WINDOW_MARGIN_MS`] and its chat's read marker does not already cover it (plus the
     /// same not-ours / not-muted / not-on-screen rules).
     pub fn should_notify_at(&self, msg: &ChatMessage, is_old: bool, now: i64) -> bool {
+        self.notify_rules_at(msg, is_old, now, false)
+    }
+
+    /// True when the mute is the only thing keeping `msg` from notifying: it would notify in an
+    /// unmuted chat. The app uses it for keyword and mention alerts in muted chats.
+    pub fn muted_only_at(&self, msg: &ChatMessage, is_old: bool, now: i64) -> bool {
+        self.store.is_muted_at(msg.thread_kind, &msg.thread_id, now)
+            && self.notify_rules_at(msg, is_old, now, true)
+    }
+
+    fn notify_rules_at(&self, msg: &ChatMessage, is_old: bool, now: i64, ignore_mute: bool) -> bool {
         if msg.is_self || msg.recalled {
             return false;
         }
@@ -2755,7 +2771,7 @@ impl ZaloSession {
         } else if now - msg.ts > NOTIFY_MAX_AGE_MS {
             return false;
         }
-        if self.store.is_muted_at(msg.thread_kind, &msg.thread_id, now) {
+        if !ignore_mute && self.store.is_muted_at(msg.thread_kind, &msg.thread_id, now) {
             return false;
         }
         let key = thread_key(msg.thread_kind, &msg.thread_id);
@@ -4982,6 +4998,49 @@ mod tests {
 
         session.set_presence(None, None);
         assert!(session.should_notify(&msg, false));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn muted_only_flags_just_the_mute() {
+        let dir = std::env::temp_dir().join(format!("zalo-sess-test-{:016x}", rand::random::<u64>()));
+        let store = ChatStore::in_memory();
+        let session = ZaloSession::new(store.clone(), dir.clone(), true);
+        let now = now_ms();
+        let mut msg = ChatMessage {
+            id: "1".into(),
+            cli_msg_id: "1".into(),
+            thread_id: "u1".into(),
+            thread_kind: ThreadKind::User,
+            from_id: "u1".into(),
+            from_name: "Alice".into(),
+            is_self: false,
+            ts: now,
+            msg_type: "webchat".into(),
+            text: "hi".into(),
+            attachment: None,
+            quote: None,
+            mentions: vec![],
+            recalled: false,
+            reactions: vec![],
+            mentions_me: false,
+            status: None,
+            seen_count: None,
+            otp: None,
+        };
+        // Not muted: it notifies, so there is nothing to flag.
+        assert!(!session.muted_only_at(&msg, false, now));
+        store.set_muted(ThreadKind::User, "u1", Some(-1));
+        assert!(!session.should_notify_at(&msg, false, now));
+        assert!(session.muted_only_at(&msg, false, now));
+        // Old history, own messages and the open chat stay quiet even when muted.
+        assert!(!session.muted_only_at(&msg, true, now));
+        session.set_presence(Some(ThreadKind::User), Some("u1"));
+        assert!(!session.muted_only_at(&msg, false, now));
+        session.set_presence(None, None);
+        msg.is_self = true;
+        assert!(!session.muted_only_at(&msg, false, now));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -72,7 +72,7 @@ The details (how a request travels, events, calls, storage, the connection lifec
 | Polls (groups) | Create, vote, add options, close |
 | Official accounts, ZNS, OTP messages | Shown as cards with their buttons. One-time codes (in cards and in plain text) get a one-tap copy button in the chat and a **Copy 482910** action in the notification, which keeps the code off the lock screen |
 | Calls | 1:1 voice and video calls, incoming calls with a pop-up or full screen on the lock screen (*Settings → Incoming calls*) |
-| Notifications | One per chat with its latest lines; **Reply** and **Mark as read** from the notification. Muted chats and the chat you have open stay quiet |
+| Notifications | One per chat with its latest lines; **Reply** and **Mark as read** from the notification. Muted chats and the chat you have open stay quiet (*Settings → Extras → Alerts* can let keywords or @mentions through a muted chat) |
 | Codes from Zalo's notifications | *Settings → Codes from Zalo's notifications* (off by default): if the official Zalo app is on this phone, Zalỏ reads one-time codes from its notifications and shows them with a Copy button, in case Zalo never sends them to Zalỏ |
 | Friends | Friend requests (accept, decline, sent), add a friend by phone number |
 | Groups | Create, add or remove members, rename, leave (optionally silently) |
@@ -259,7 +259,7 @@ The standalone server, and the core inside the app, answer the same API. All end
 | `POST` | `/history-sync/start` · `/cancel` | Ask the phone's Zalo app for its chat history ([docs/history-sync.md](docs/history-sync.md)) |
 | `GET` | `/history-sync/status` | State, progress and a log of what the phone sent (no message content) |
 
-`GET /ws` is a WebSocket that pushes `status`, `message` (with `notify` and `threadName` when a phone should show it),
+`GET /ws` is a WebSocket that pushes `status`, `message` (with `notify` and `threadName` when a phone should show it; `muted: true` when only the chat's mute stopped it),
 `messages` (`{ "events": [...] }`: up to 200 `message` events that arrived together, such as a replay or a group's
 history, in order), `message_updated` (reactions, recalls, receipts, sticker images), `messages_updated`
 (`{ "messages": [...] }`: several messages changed together, such as by one receipt or a frame of reactions), `message_deleted`, `read`, `typing`, `threads`,
