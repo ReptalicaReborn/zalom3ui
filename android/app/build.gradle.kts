@@ -8,6 +8,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+// The release key (docs/release-signing.md): RELEASE_KEYSTORE is the keystore file, CI writes it from the repository's
+// secrets. Without it, release builds are signed with the debug key, which differs between machines and CI runs.
+val releaseKeystore: File? = System.getenv("RELEASE_KEYSTORE")?.takeIf { it.isNotBlank() }?.let(::file)?.takeIf { it.isFile }
+
 android {
     lint {
         // AGP 8.7.3's lint crashes inside the lifecycle-runtime-android 2.9+ NullSafeMutableLiveData detector
@@ -60,13 +64,25 @@ android {
         }
     }
 
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = releaseKeystore
+                storePassword = System.getenv("RELEASE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("RELEASE_KEY_ALIAS")
+                // A PKCS12 keystore (keytool's default) has one password for the store and the key.
+                keyPassword = System.getenv("RELEASE_KEY_PASSWORD")?.takeIf { it.isNotEmpty() } ?: System.getenv("RELEASE_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Sideload-only app: sign release builds with the debug key unless you configure your own.
-            signingConfig = signingConfigs.getByName("debug")
+            // The release key when one is given, so every build can update the one before it; else the debug key.
+            signingConfig = signingConfigs.getByName(if (releaseKeystore != null) "release" else "debug")
         }
     }
 

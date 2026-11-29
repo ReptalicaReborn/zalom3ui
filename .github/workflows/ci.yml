@@ -60,7 +60,31 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
+      # The release key from the repository's secrets (docs/release-signing.md). Without it, release APKs get this run's
+      # debug key, and a phone can only install them over an earlier build after uninstalling it.
+      - name: Release signing key
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "RELEASE_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Release APKs are signed with the release key."
+          else
+            echo "::warning::No RELEASE_KEYSTORE_BASE64 secret: release APKs are signed with this run's debug key (see docs/release-signing.md)."
+          fi
       - run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleRelease
+        env:
+          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+      # The certificate fingerprint of each release APK: with the release key it is the same in every run.
+      - name: Release APK signer
+        run: |
+          apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          for apk in app/build/outputs/apk/release/*.apk; do
+            echo "$apk: $("$apksigner" verify --print-certs "$apk" | grep -m1 'SHA-256 digest')"
+          done
       # A missing native library would only show up as a crash on the phone; also ensure legacy Node artifacts stay gone.
       - name: Check APKs contain Rust core and Opus (and no Node.js)
         run: |
