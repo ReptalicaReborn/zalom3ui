@@ -9,6 +9,7 @@ pub mod errors;
 #[cfg(feature = "tcp")]
 pub mod http;
 pub mod log;
+pub mod prefs;
 pub mod replay;
 pub mod routes;
 pub mod session;

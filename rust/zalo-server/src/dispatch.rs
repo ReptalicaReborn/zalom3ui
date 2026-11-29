@@ -361,6 +361,14 @@ async fn dispatch_parsed_inner(
             }
             _ => Ok(empty_response(405)),
         },
+        ["api", "prefs"] => match method {
+            "GET" => Ok(json_response(200, &state.session.prefs().get())),
+            "PUT" => {
+                let val = parse_json_body(&body)?;
+                Ok(json_response(200, &state.session.prefs().update(&val)?))
+            }
+            _ => Ok(empty_response(405)),
+        },
         ["api", "presence"] => match method {
             "PUT" => handle_put_presence(state, &body),
             _ => Ok(empty_response(405)),

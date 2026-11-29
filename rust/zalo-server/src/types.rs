@@ -603,6 +603,12 @@ pub struct ChatMessage {
     pub mentions: Vec<MentionInfo>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub recalled: bool,
+    /// What the message said before it was recalled; only set when "keep recalled messages" is on
+    /// and the message was not ours. `text` still reads "Message recalled" for clients that ignore this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recalled_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recalled_attachment: Option<Attachment>,
     #[serde(default)]
     pub reactions: Vec<ReactionInfo>,
     #[serde(default)]
@@ -679,6 +685,12 @@ pub struct StoredMessage {
     pub mentions: Vec<MentionInfo>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub recalled: bool,
+    /// The original text/attachment of a message someone else recalled, kept only while the
+    /// "keep recalled messages" preference was on. Saved with the thread like everything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recalled_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recalled_attachment: Option<Attachment>,
     /// Latest Zalo reaction code per user id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reactions: Option<BTreeMap<String, String>>,

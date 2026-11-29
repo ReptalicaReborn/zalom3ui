@@ -133,6 +133,7 @@ pub fn build_app(config: Arc<Config>, session: Arc<ZaloSession>, network_facing:
         .route("/api/threads/{kind}/{id}/typing", post(post_typing))
         .route("/api/threads/{kind}/{id}", delete(delete_thread))
         .route("/api/presence", put(put_presence))
+        .route("/api/prefs", get(get_prefs).put(put_prefs))
         // Messages, cards, links & stickers
         .route(
             "/api/threads/{kind}/{id}/messages",
@@ -713,6 +714,15 @@ async fn delete_thread(
     let kind = parse_kind(&kind)?;
     state.session.delete_thread(kind, &id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_prefs(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.session.prefs().get())
+}
+
+async fn put_prefs(State(state): State<AppState>, body: Bytes) -> ApiResult<impl IntoResponse> {
+    let val = parse_json_body(&body)?;
+    Ok(Json(state.session.prefs().update(&val)?))
 }
 
 async fn put_presence(

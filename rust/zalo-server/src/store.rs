@@ -1438,6 +1438,8 @@ pub fn normalize_message(
         quote,
         mentions,
         recalled: false,
+        recalled_text: None,
+        recalled_attachment: None,
         reactions: None,
         delivered_to: None,
         seen_by: None,
@@ -1627,6 +1629,8 @@ pub fn to_public_message(m: &StoredMessage, own_id: Option<&str>) -> ChatMessage
         quote: m.quote.clone(),
         mentions: m.mentions.clone(),
         recalled: m.recalled,
+        recalled_text: m.recalled_text.clone(),
+        recalled_attachment: m.recalled_attachment.clone(),
         reactions,
         mentions_me,
         status,
@@ -2586,6 +2590,12 @@ impl ChatStore {
 
     /// Marks a message as recalled (undo), clearing attachment, quote, mentions, and reactions.
     pub fn apply_undo(&self, msg_id: &str) -> Option<StoredMessage> {
+        self.apply_undo_keeping(msg_id, false)
+    }
+
+    /// Like [`Self::apply_undo`]; with `keep_original`, a message that is not ours keeps its text
+    /// and attachment in `recalled_text`/`recalled_attachment` so the app can still show it.
+    pub fn apply_undo_keeping(&self, msg_id: &str, keep_original: bool) -> Option<StoredMessage> {
         let has_paths = self.inner.paths.is_some();
         let updated = {
             let mut s = self.inner.state.write().ok()?;
@@ -2595,6 +2605,11 @@ impl ChatStore {
                 .get_mut(&key)?
                 .iter_mut()
                 .find(|m| m.id == msg_id)?;
+            // Only the first recall keeps anything; a repeated one must not overwrite it with the placeholder.
+            if keep_original && !msg.is_self && !msg.recalled {
+                msg.recalled_text = Some(std::mem::take(&mut msg.text)).filter(|t| !t.is_empty());
+                msg.recalled_attachment = msg.attachment.take();
+            }
             msg.recalled = true;
             msg.text = "Message recalled".to_string();
             msg.attachment = None;
@@ -4025,6 +4040,31 @@ mod tests {
         assert_eq!(a_msgs[0].id, "h1");
         assert_eq!(a_msgs[0].thread_id, "a");
         assert_eq!(a_msgs[0].from_name, "Alice");
+    }
+
+    #[test]
+    fn kept_recall_survives_a_reload_and_only_for_messages_that_are_not_ours() {
+        let dir = temp_dir("zalo-keep-recalled");
+        {
+            let store = ChatStore::open(&dir);
+            store.add_message(make_msg("1", 1000, "a", "secret", false));
+            store.add_message(make_msg("2", 2000, "a", "mine", true));
+            store.add_message(make_msg("3", 3000, "a", "gone", false));
+            store.apply_undo_keeping("1", true).unwrap();
+            store.apply_undo_keeping("2", true).unwrap();
+            store.apply_undo_keeping("3", false).unwrap();
+            store.flush();
+        }
+        let store = ChatStore::open(&dir);
+        let msgs = store.get_messages(ThreadKind::User, "a", None, None);
+        let by = |id: &str| msgs.iter().find(|m| m.id == id).unwrap();
+        assert!(by("1").recalled && by("1").text == "Message recalled");
+        assert_eq!(by("1").recalled_text.as_deref(), Some("secret"));
+        assert_eq!(by("2").recalled_text, None);
+        assert_eq!(by("3").recalled_text, None);
+        let v = serde_json::to_value(by("1")).unwrap();
+        assert_eq!(v["recalledText"], json!("secret"));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

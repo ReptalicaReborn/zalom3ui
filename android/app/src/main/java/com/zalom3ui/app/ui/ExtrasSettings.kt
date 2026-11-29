@@ -23,6 +23,7 @@ fun ExtrasSettings() {
         add("Stickers" to stickerExtrasItems())
         add("Data" to dataSaverExtrasItems())
         add("Alerts" to alertExtrasItems())
+        add("Privacy" to privacyExtrasItems())
     }
     if (sections.isEmpty()) {
         Text(

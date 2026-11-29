@@ -237,6 +237,9 @@ data class ChatMessage(
     val quote: Quote? = null,
     val mentions: List<Mention> = emptyList(),
     val recalled: Boolean = false,
+    /** What a recalled message said, when "Keep recalled messages" was on as it was recalled (Settings → Extras). */
+    val recalledText: String? = null,
+    val recalledAttachment: Attachment? = null,
     val reactions: List<ReactionSummary> = emptyList(),
     val mentionsMe: Boolean = false,
     /** "sent", "delivered" or "seen"; only on our own messages. */
@@ -248,6 +251,9 @@ data class ChatMessage(
 ) {
     /** Plain text messages ("webchat" in Zalo) are the only kind the server can forward. */
     val isText: Boolean get() = !recalled && attachment == null && msgType == "webchat"
+
+    /** A recalled message whose original was kept. */
+    val hasKeptOriginal: Boolean get() = recalled && (recalledText != null || recalledAttachment != null)
 }
 
 /** Mirrors `ThreadSummary` in the server's src/store.ts. */
@@ -547,3 +553,11 @@ sealed interface ServerEvent {
     /** A poll was created, voted on or closed: reload it if it is on screen. */
     data class PollChanged(val pollId: Long) : ServerEvent
 }
+
+/** The privacy switches the core applies itself (`/api/prefs`); all start as below, as before they existed. */
+@Serializable
+data class CorePrefs(
+    val keepRecalled: Boolean = false,
+    val readReceipts: Boolean = true,
+    val sendTyping: Boolean = true,
+)
