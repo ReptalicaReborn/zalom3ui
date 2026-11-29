@@ -595,6 +595,7 @@ class ApiClient internal constructor(rawTransport: Transport) {
         json.decodeFromJsonElement(ChatMessage.serializer(), obj.getValue("message")),
         notify = obj["notify"]?.jsonPrimitive?.booleanOrNull == true,
         threadName = obj.string("threadName"),
+        muted = obj["muted"]?.jsonPrimitive?.booleanOrNull == true,
     )
 
     private suspend inline fun <reified T> get(

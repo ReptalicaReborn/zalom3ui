@@ -22,6 +22,7 @@ fun ExtrasSettings() {
         add("Export" to exportExtrasItems())
         add("Stickers" to stickerExtrasItems())
         add("Data" to dataSaverExtrasItems())
+        add("Alerts" to alertExtrasItems())
     }
     if (sections.isEmpty()) {
         Text(
