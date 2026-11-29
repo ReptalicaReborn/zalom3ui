@@ -81,12 +81,14 @@ import androidx.compose.material.icons.automirrored.outlined.MissedVideoCall
 import androidx.compose.material.icons.automirrored.outlined.PhoneMissed
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
@@ -148,6 +150,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -224,7 +227,11 @@ import com.zalom3ui.app.data.GroupMember
 import com.zalom3ui.app.data.MuteOption
 import com.zalom3ui.app.data.PendingMessage
 import com.zalom3ui.app.data.Person
+import com.zalom3ui.app.data.HEART_KEY
 import com.zalom3ui.app.data.QUICK_REACTIONS
+import com.zalom3ui.app.data.canDoubleTapReact
+import com.zalom3ui.app.data.hasMyHeart
+import com.zalom3ui.app.data.savedKey
 import com.zalom3ui.app.data.Quote
 import com.zalom3ui.app.data.StickerInfo
 import com.zalom3ui.app.data.ThreadSummary
@@ -281,7 +288,7 @@ class ChatActions(
 /** Photos and videos picked at once from the system photo picker. */
 private const val MAX_PICKED_MEDIA = 20
 
-private enum class MessageAction { REPLY, COPY, FORWARD, PIN_NOTE, SELECT, RECALL, DELETE }
+private enum class MessageAction { REPLY, COPY, FORWARD, PIN_NOTE, SELECT, RECALL, DELETE, SAVE }
 
 /** Messages from the same person this close together are drawn as one group of bubbles. */
 private const val GROUP_GAP_MS = 5 * 60_000L
@@ -528,9 +535,17 @@ private fun ChatScreenContent(
         selectedIds = if (msg.id in selectedIds) selectedIds - msg.id else selectedIds + msg.id
     }
 
+    MessageExtras.init(context)
+    val savedEnabled by MessageExtras.savedEnabled.collectAsState()
+    val savedMessages by MessageExtras.saved.collectAsState()
+
     val onAction: (ChatMessage, MessageAction) -> Unit = { msg, action ->
         menuFor = null
         when (action) {
+            MessageAction.SAVE -> {
+                val nowSaved = MessageExtras.toggleSaved(msg, chat.name)
+                Toast.makeText(context, if (nowSaved) "Saved" else "Removed from saved", Toast.LENGTH_SHORT).show()
+            }
             MessageAction.REPLY -> replyTo = msg
             MessageAction.COPY -> {
                 clipboard.setText(AnnotatedString(msg.text))
@@ -748,6 +763,7 @@ private fun ChatScreenContent(
                         onDismissPending = actions.onDismissPending,
                         onCancelOutbox = actions.onCancelOutbox,
                         onRetryOutbox = actions.onRetryOutbox,
+                        onDoubleTapReact = { actions.onReact(it, HEART_KEY) },
                     )
                     if (chat.loading && chat.messages.isEmpty()) {
                         if (reducedMotion) {
@@ -771,6 +787,8 @@ private fun ChatScreenContent(
                     isGroup = isGroup,
                     onDismiss = { menuFor = null },
                     onAction = { onAction(msg, it) },
+                    canSave = savedEnabled && !msg.recalled,
+                    isSaved = savedMessages.any { it.key == savedKey(msg.threadKind, msg.threadId, msg.id) },
                     onReact = { key ->
                         menuFor = null
                         actions.onReact(msg, key)
@@ -1182,7 +1200,12 @@ private fun MessageList(
     onDismissPending: (String) -> Unit,
     onCancelOutbox: (String) -> Unit,
     onRetryOutbox: () -> Unit,
+    onDoubleTapReact: (ChatMessage) -> Unit = {},
 ) {
+    val doubleTapReact by MessageExtras.doubleTapHeart.collectAsState()
+    val savedOn by MessageExtras.savedEnabled.collectAsState()
+    val savedList by MessageExtras.saved.collectAsState()
+    val savedKeys = remember(savedList) { savedList.mapTo(HashSet()) { it.key } }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // Newest at the bottom: reverseLayout keeps the view pinned to the latest message.
@@ -1381,6 +1404,13 @@ private fun MessageList(
                                         onOpenUrl = { url ->
                                             if (selectionMode) onToggleSelect(msg) else onOpenUrl(url)
                                         },
+                                        // Only wired up when the setting is on: a double-tap detector delays single taps.
+                                        onDoubleTap = if (doubleTapReact && !selectionMode && canDoubleTapReact(msg)) {
+                                            { onDoubleTapReact(msg) }
+                                        } else {
+                                            null
+                                        },
+                                        saved = savedOn && savedKey(msg.threadKind, msg.threadId, msg.id) in savedKeys,
                                     )
                                 }
                             }
@@ -2098,8 +2128,19 @@ private fun MessageRow(
     onSwipeReply: () -> Unit,
     onOpenImage: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onDoubleTap: (() -> Unit)? = null,
+    saved: Boolean = false,
 ) {
     val self = msg.isSelf
+    var heartPop by remember { mutableIntStateOf(0) }
+    val onDoubleClick: (() -> Unit)? = onDoubleTap?.let { tap ->
+        {
+            // Pop only when the heart is being added, not removed.
+            val adding = !hasMyHeart(msg)
+            tap()
+            if (adding) heartPop++
+        }
+    }
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var dragOffset by remember { mutableFloatStateOf(0f) }
@@ -2155,6 +2196,9 @@ private fun MessageRow(
                         scaleY = 0.6f + 0.4f * progress
                     },
             )
+        }
+        if (heartPop > 0) {
+            HeartPop(heartPop, Modifier.align(if (self) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = 48.dp))
         }
         Row(
             Modifier
@@ -2233,6 +2277,7 @@ private fun MessageRow(
                             firstOfRun = firstOfRun,
                             onClick = { if (selectionMode) onToggleSelect() },
                             onLongPress = onLongPress,
+                            onDoubleClick = onDoubleClick,
                         )
                     } else {
                         Bubble(
@@ -2245,6 +2290,8 @@ private fun MessageRow(
                             onOpenImage = onOpenImage,
                             onQuoteClick = onQuoteClick,
                             onOpenUrl = onOpenUrl,
+                            onDoubleClick = onDoubleClick,
+                            saved = saved,
                         )
                     }
                     if (msg.reactions.isNotEmpty()) {
@@ -2273,6 +2320,8 @@ private fun Bubble(
     onQuoteClick: (Quote) -> Unit,
     onOpenUrl: (String) -> Unit,
     shadowElevation: Dp = 0.dp,
+    onDoubleClick: (() -> Unit)? = null,
+    saved: Boolean = false,
 ) {
     val self = msg.isSelf
     val colors = LocalChatColors.current
@@ -2291,6 +2340,10 @@ private fun Bubble(
 
     val footer: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (saved) {
+                Icon(Icons.Filled.Bookmark, contentDescription = "Saved", tint = meta, modifier = Modifier.size(12.dp))
+                Spacer(Modifier.width(3.dp))
+            }
             Text(formatClock(msg.ts), style = MaterialTheme.typography.labelSmall, color = meta)
             if (self && !msg.recalled) {
                 Spacer(Modifier.width(4.dp))
@@ -2304,7 +2357,7 @@ private fun Bubble(
         color = container,
         contentColor = content,
         shadowElevation = shadowElevation,
-        modifier = Modifier.clip(shape).combinedClickable(onClick = onClick, onLongClick = onLongPress),
+        modifier = Modifier.clip(shape).combinedClickable(onClick = onClick, onLongClick = onLongPress, onDoubleClick = onDoubleClick),
     ) {
         if (isFramelessMedia && attachment != null) {
             val caption = attachment.caption()
@@ -2414,10 +2467,11 @@ private fun StickerBubble(
     firstOfRun: Boolean,
     onClick: () -> Unit = {},
     onLongPress: () -> Unit,
+    onDoubleClick: (() -> Unit)? = null,
 ) {
     Column(
         horizontalAlignment = if (msg.isSelf) Alignment.End else Alignment.Start,
-        modifier = Modifier.clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = onClick, onLongClick = onLongPress),
+        modifier = Modifier.clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = onClick, onLongClick = onLongPress, onDoubleClick = onDoubleClick),
     ) {
         if (isGroup && !msg.isSelf && firstOfRun && msg.fromName.isNotBlank()) {
             Text(
@@ -2690,6 +2744,8 @@ private fun FocusedMessageOverlay(
     onDismiss: () -> Unit,
     onAction: (MessageAction) -> Unit,
     onReact: (String) -> Unit,
+    canSave: Boolean = false,
+    isSaved: Boolean = false,
 ) {
     val fastSpatial: FiniteAnimationSpec<Float> = MaterialTheme.motionScheme.fastSpatialSpec()
     var appeared by remember(msg.id) { mutableStateOf(false) }
@@ -2788,6 +2844,9 @@ private fun FocusedMessageOverlay(
                         ToolbarActionItem("Copy", Icons.Outlined.ContentCopy) { onAction(MessageAction.COPY) }
                     }
                     ToolbarActionItem("Forward", Icons.AutoMirrored.Outlined.Forward) { onAction(MessageAction.FORWARD) }
+                    if (canSave) {
+                        ToolbarActionItem(if (isSaved) "Unsave" else "Save", if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder) { onAction(MessageAction.SAVE) }
+                    }
                     if (isGroup && msg.text.isNotBlank()) {
                         ToolbarActionItem("Pin note", Icons.Outlined.PushPin) { onAction(MessageAction.PIN_NOTE) }
                     }

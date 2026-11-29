@@ -15,11 +15,12 @@ import androidx.compose.ui.unit.dp
  * one section below.
  */
 @Composable
-fun ExtrasSettings() {
+fun ExtrasSettings(onOpenSavedMessages: () -> Unit = {}) {
     val sections = buildList<Pair<String, List<@Composable () -> Unit>>> {
         // Each feature adds its section here: add("Title" to itsItems()).
         add("Scheduled messages" to scheduledExtrasItems())
         add("Export" to exportExtrasItems())
+        add("Messages" to messageExtrasItems(onOpenSavedMessages))
     }
     if (sections.isEmpty()) {
         Text(

@@ -82,6 +82,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -112,6 +113,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -163,6 +165,8 @@ class ThreadListActions(
     val onSearchMessages: (String) -> Unit = {},
     val onOpenSearchHit: (MessageSearchHit) -> Unit = {},
     val onJoinGroupLink: (String) -> Unit = {},
+    /** Opens the saved messages list; only offered while Settings → Extras → Saved messages is on. */
+    val onSavedMessages: () -> Unit = {},
 )
 
 /** Filter modes shown in the chat list's connected pill bar. */
@@ -416,6 +420,7 @@ fun ThreadListScreen(
                             onMarkAllRead = actions.onMarkAllRead,
                             onJoinGroupLink = { showJoinGroupDialog = true },
                             onSettings = actions.onSettings,
+                            onSavedMessages = actions.onSavedMessages,
                         )
                     },
                     scrollBehavior = scrollBehavior,
@@ -838,8 +843,11 @@ private fun OverflowMenu(
     onMarkAllRead: () -> Unit,
     onJoinGroupLink: () -> Unit,
     onSettings: () -> Unit,
+    onSavedMessages: () -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
+    MessageExtras.init(LocalContext.current)
+    val savedEnabled by MessageExtras.savedEnabled.collectAsState()
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = "More options") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -858,6 +866,15 @@ private fun OverflowMenu(
                     onJoinGroupLink()
                 },
             )
+            if (savedEnabled) {
+                DropdownMenuItem(
+                    text = { Text("Saved messages") },
+                    onClick = {
+                        open = false
+                        onSavedMessages()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Settings") },
                 onClick = {
