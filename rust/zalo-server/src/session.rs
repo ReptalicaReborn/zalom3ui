@@ -26,6 +26,7 @@ use crate::api::{ListenerControl, ListenerStart, ProtoLogin, ZaloApi, ZaloLogin}
 use crate::errors::HttpError;
 use crate::log::{create_dir_private, CallTrace};
 use crate::replay::{BatchStats, ReplayHub};
+use crate::prefs::Prefs;
 use crate::socket_log::SocketLog;
 use crate::store::{
     delete_sync_record, normalize_message, raw_is_undo_without_target, recalled_message_id,
@@ -340,7 +341,7 @@ pub struct ZaloSession {
     data_dir: PathBuf,
     socket_log: SocketLog,
     credentials_file: PathBuf,
-    send_read_receipts: bool,
+    prefs: Prefs,
     inner: RwLock<SessionInner>,
     events_tx: broadcast::Sender<ServerBroadcastEvent>,
     state_tx: watch::Sender<SessionState>,
@@ -367,6 +368,8 @@ impl ZaloSession {
         login: Arc<dyn ZaloLogin>,
     ) -> Self {
         let credentials_file = data_dir.join("credentials.json");
+        // `send_read_receipts` is only the default; a saved preference wins.
+        let prefs = Prefs::load(&data_dir, send_read_receipts);
         let call_trace = CallTrace::new(&data_dir);
         let replay = ReplayHub::open(&data_dir, now_ms());
         let socket_log = SocketLog::open(&data_dir);
@@ -381,7 +384,7 @@ impl ZaloSession {
             data_dir,
             socket_log,
             credentials_file,
-            send_read_receipts,
+            prefs,
             inner: RwLock::new(SessionInner::default()),
             events_tx,
             state_tx,
@@ -393,6 +396,11 @@ impl ZaloSession {
             login,
             replay,
         }
+    }
+
+    /// Privacy preferences (`/api/prefs`).
+    pub fn prefs(&self) -> &Prefs {
+        &self.prefs
     }
 
     pub fn store(&self) -> &ChatStore {
@@ -1234,7 +1242,7 @@ impl ZaloSession {
                     .map(val_to_string)
                     .unwrap_or_default();
                 if !global_id.is_empty() {
-                    if let Some(updated) = self.store.apply_undo(&global_id) {
+                    if let Some(updated) = self.store.apply_undo_keeping(&global_id, self.prefs.get().keep_recalled) {
                         self.broadcast_message_updated(&updated);
                     }
                 }
@@ -1579,7 +1587,7 @@ impl ZaloSession {
                 self.flush_message_batch(b);
             }
             let already_stored = self.store.has_message(&recalled_id);
-            if let Some(updated) = self.store.apply_undo(&recalled_id) {
+            if let Some(updated) = self.store.apply_undo_keeping(&recalled_id, self.prefs.get().keep_recalled) {
                 self.broadcast_message_updated(&updated);
             }
             return Ingested::Undo { already_stored };
@@ -2573,7 +2581,7 @@ impl ZaloSession {
             return Ok(());
         };
 
-        if self.send_read_receipts {
+        if self.prefs.get().read_receipts {
             let with_raw: Vec<&StoredMessage> =
                 unread.iter().filter(|m| m.raw.is_some()).collect();
             if !with_raw.is_empty() {
@@ -2675,6 +2683,10 @@ impl ZaloSession {
     }
 
     pub async fn send_typing(&self, kind: ThreadKind, thread_id: &str) -> Result<(), HttpError> {
+        // Typing is off: report success without telling Zalo (a web UI is covered too).
+        if !self.prefs.get().send_typing {
+            return Ok(());
+        }
         let client = self.api()?;
         client
             .send_typing_event(thread_id, to_thread_type(kind), None)
@@ -4967,6 +4979,8 @@ mod tests {
             quote: None,
             mentions: vec![],
             recalled: false,
+            recalled_text: None,
+            recalled_attachment: None,
             reactions: vec![],
             mentions_me: false,
             status: None,

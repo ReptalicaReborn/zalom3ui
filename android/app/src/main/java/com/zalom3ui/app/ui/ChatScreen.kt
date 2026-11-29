@@ -160,6 +160,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -2354,7 +2355,27 @@ private fun Bubble(
                     )
                 }
                 msg.quote?.let { q -> QuoteBlock(q.fromName, q.text, onOutgoing = self, onClick = { onQuoteClick(q) }) }
-                if (msg.recalled) {
+                if (msg.hasKeptOriginal) {
+                    // The original stays readable but dimmed, with a small tag saying it was taken back.
+                    val kept = msg.recalledAttachment?.takeIf { it.isShown() }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
+                        Icon(Icons.AutoMirrored.Outlined.Undo, null, tint = meta, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Recalled", style = MaterialTheme.typography.labelSmall, fontStyle = FontStyle.Italic, color = meta)
+                    }
+                    Column(Modifier.alpha(0.6f)) {
+                        if (kept != null) {
+                            AttachmentContent(kept, onOutgoing = self, onOpenImage = {})
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        val keptText = msg.recalledText ?: kept?.caption().orEmpty()
+                        if (keptText.isNotBlank() || kept == null) {
+                            Text(keptText.ifBlank { "Message recalled" }, style = MaterialTheme.typography.bodyLarge, color = content)
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    footer()
+                } else if (msg.recalled) {
                     TextWithFooter(
                         text = AnnotatedString("Message recalled"),
                         style = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic),

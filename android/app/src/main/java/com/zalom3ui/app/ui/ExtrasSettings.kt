@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 fun ExtrasSettings() {
     val sections = buildList<Pair<String, List<@Composable () -> Unit>>> {
         // Each feature adds its section here: add("Title" to itsItems()).
+        add("Privacy" to privacyExtrasItems())
     }
     if (sections.isEmpty()) {
         Text(
