@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Videocam
@@ -57,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +78,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.zalom3ui.app.call.CallRecordingController
 import com.zalom3ui.app.ui.Avatar
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -103,6 +106,7 @@ internal fun VideoCallLayout(
     onPreviewSurface: (Surface?) -> Unit,
 ) {
     val showRemote = state.peerCameraOn
+    val rec by CallRecordingController.state.collectAsState()
     val scheme = MaterialTheme.colorScheme
     val onVideo = if (showRemote) Color.White else scheme.onSurface
     var chromeVisible by remember { mutableStateOf(true) }
@@ -170,6 +174,7 @@ internal fun VideoCallLayout(
                         color = if (showRemote) Color.White.copy(alpha = 0.85f) else scheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
+                    RecordingIndicator(Modifier.padding(top = 6.dp), color = if (showRemote) Color(0xFFFF6B66) else Color(0xFFE53935))
                 }
             }
         }
@@ -257,6 +262,15 @@ internal fun VideoCallLayout(
                                 showRemote,
                                 onToggleSpeaker,
                             )
+                            if (rec.available) {
+                                RoundButton(
+                                    Icons.Filled.FiberManualRecord,
+                                    if (rec.recording) "Stop recording" else "Record",
+                                    rec.recording,
+                                    showRemote,
+                                    CallRecordingController::toggle,
+                                )
+                            }
                             M3Surface(
                                 onClick = onHangUp,
                                 modifier = Modifier.size(width = 64.dp, height = 48.dp),

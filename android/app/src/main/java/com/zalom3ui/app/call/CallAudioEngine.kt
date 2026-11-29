@@ -39,6 +39,9 @@ class CallAudioEngine(
 
     @Volatile var muted: Boolean = false
 
+    /** The call recorder, while one is recording; null otherwise, and then the loops below do nothing extra. */
+    @Volatile var tap: CallAudioTap? = null
+
     private val routingLock = Any()
 
     @Volatile var speakerOn: Boolean = false
@@ -152,6 +155,7 @@ class CallAudioEngine(
         val rec = record ?: return
         val silence = ShortArray(FRAME)
         val pcm = ShortArray(FRAME)
+        var tapScratch: ShortArray? = null
         while (running.get()) {
             var got = 0
             while (got < FRAME && running.get()) {
@@ -161,7 +165,16 @@ class CallAudioEngine(
             }
             if (got < FRAME) return
             try {
-                send(codec.encode(if (muted) silence else pcm))
+                var outgoing = if (muted) silence else pcm
+                val t = tap
+                if (t != null) {
+                    // A copy, because the tap may mix its beep in and `silence` is shared.
+                    val copy = tapScratch ?: ShortArray(FRAME).also { tapScratch = it }
+                    System.arraycopy(outgoing, 0, copy, 0, FRAME)
+                    t.onOutgoing(copy)
+                    outgoing = copy
+                }
+                send(codec.encode(outgoing))
                 sent.incrementAndGet()
             } catch (_: Exception) {
                 // One bad frame must not end the call.
@@ -186,6 +199,7 @@ class CallAudioEngine(
             } catch (_: Exception) {
                 silence
             }
+            tap?.onIncoming(frame)
             if (trk.write(frame, 0, frame.size) < 0) return
         }
     }

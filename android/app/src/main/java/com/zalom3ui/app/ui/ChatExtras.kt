@@ -1,9 +1,12 @@
 package com.zalom3ui.app.ui
 
+import android.net.Uri
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +21,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
@@ -60,15 +68,23 @@ import kotlinx.coroutines.flow.StateFlow
 val STICKER_SUGGESTIONS = listOf("hi", "ok", "haha", "love", "cảm ơn", "buồn", "chúc ngủ ngon", "yêu", "giận", "wow")
 
 /** Shared sticker search bar, suggestion chips, and adaptive grid used by both [StickerSheet] and [EmojiStickerDrawer]. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun StickerPickerContent(
     search: StickerSearch,
     onSearch: (String) -> Unit,
     onPick: (StickerInfo) -> Unit,
     modifier: Modifier = Modifier,
+    onSendFile: (Uri) -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf(search.query.ifEmpty { STICKER_SUGGESTIONS.first() }) }
+    // Recent and favorites are optional (Settings → Extras); with the switch off nothing here changes.
+    val extras = StickerExtrasStore.get(LocalContext.current)
+    val mine = MyStickerStore.get(LocalContext.current)
+    val pick: (StickerInfo) -> Unit = { sticker ->
+        extras.recordSent(sticker)
+        onPick(sticker)
+    }
     // Debounced, so typing a word doesn't search every letter.
     LaunchedEffect(query) {
         if (query.isNotBlank()) {
@@ -104,14 +120,27 @@ fun StickerPickerContent(
                     columns = GridCells.Adaptive(88.dp),
                     modifier = Modifier.padding(horizontal = 8.dp),
                 ) {
+                    if (extras.enabled || mine.enabled) {
+                        item(span = { GridItemSpan(maxLineSpan) }) { StickerShelves(extras, mine, pick, onSendFile) }
+                    }
                     items(search.results, key = { it.id }) { sticker ->
+                        var menu by remember { mutableStateOf(false) }
                         StickerImage(
                             sticker.url,
                             Modifier
                                 .padding(4.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { onPick(sticker) },
+                                .combinedClickable(onClick = { pick(sticker) }, onLongClick = { if (extras.enabled) menu = true }),
                         )
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(
+                                text = { Text(if (extras.book.isFavorite(sticker.id)) "Remove from favorites" else "Add to favorites") },
+                                onClick = {
+                                    menu = false
+                                    extras.toggleFavorite(sticker)
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -130,12 +159,19 @@ fun StickerPickerContent(
 /** Zalo's sticker search: type a word (or pick one), tap a sticker to send it. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StickerSheet(search: StickerSearch, onSearch: (String) -> Unit, onPick: (StickerInfo) -> Unit, onDismiss: () -> Unit) {
+fun StickerSheet(
+    search: StickerSearch,
+    onSearch: (String) -> Unit,
+    onPick: (StickerInfo) -> Unit,
+    onDismiss: () -> Unit,
+    onSendFile: (Uri) -> Unit = {},
+) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         StickerPickerContent(
             search = search,
             onSearch = onSearch,
             onPick = onPick,
+            onSendFile = onSendFile,
             modifier = Modifier.fillMaxWidth().heightIn(min = 320.dp, max = 520.dp).padding(bottom = 16.dp),
         )
     }

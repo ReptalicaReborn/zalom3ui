@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Code
@@ -122,6 +123,7 @@ private enum class SettingsPage(val title: String) {
     PRIVACY("Privacy & security"),
     NOTIFICATIONS("Notifications & calls"),
     CHATS("Chats"),
+    EXTRAS("Extras"),
     CONNECTION("Connection"),
     ACCOUNT("Account"),
     DEVELOPER("Developer"),
@@ -167,6 +169,7 @@ fun SettingsScreen(
     perfLog: Boolean = false,
     onPerfLog: (Boolean) -> Unit = {},
     onSyncHistory: () -> Unit = {},
+    onOpenSavedMessages: () -> Unit = {},
 ) {
     var onDevice by rememberSaveable { mutableStateOf(current.onDevice) }
     var serverUrl by rememberSaveable { mutableStateOf(current.serverUrl) }
@@ -300,6 +303,11 @@ fun SettingsScreen(
                                         "Chats",
                                         if (hideOfficialAccounts) "Official accounts hidden" else "Official accounts shown",
                                     ) { page = SettingsPage.CHATS }
+                                }
+                                add {
+                                    SettingsCategoryRow(Icons.Outlined.AutoAwesome, "Extras", "Optional features, all off at first") {
+                                        page = SettingsPage.EXTRAS
+                                    }
                                 }
                                 add { SettingsCategoryRow(Icons.Outlined.Cloud, "Connection", connectionSummary) { page = SettingsPage.CONNECTION } }
                                 if (showAccount) {
@@ -607,6 +615,7 @@ fun SettingsScreen(
                             ),
                         )
                     }
+                    SettingsPage.EXTRAS -> ExtrasSettings(onOpenSavedMessages)
                     SettingsPage.ACCOUNT -> {
                         val accountItems = buildList<@Composable () -> Unit> {
                             if (current.onDevice) {

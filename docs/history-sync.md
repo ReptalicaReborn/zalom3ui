@@ -126,6 +126,11 @@ is a small read-only SQLite file reader, so the app needs no libsqlite3).
 - **`MsgType`** to message type: 2 doodle, 3/4/31 photo, 6 voice, 10 sticker, 12 recommended (link/contact), 18
   location, 19 video, 22 file, 23 gif, 24/53 web content, 26 poll, 36 recall (the row's text is JSON with
   `globalMsgId`), anything else text. Types 21, 25, 29, 32-35, 45, 51, 52 are not chat content and are skipped.
+- **Polls** (`MsgType` 26): imported as `chat.poll`. The content is the row's text when that is JSON with a poll id
+  (`poll_id`/`pollId`, or `pollId` inside `params`), else the first BinNet attachment (`title`, `action`, `params`), the
+  fields a live poll message has. `action` other than `create` is a vote or close (a poll event). Guess: no real phone
+  poll row has been seen, so which of the two places the phone uses is unproven. Each imported group poll is
+  remembered with its group, as live ones are.
 - **Timestamps**: milliseconds (guess; a value below 1e11 is treated as seconds).
 
 ## 7. Import (ours)

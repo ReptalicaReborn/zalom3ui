@@ -509,6 +509,19 @@ class ApiClient internal constructor(rawTransport: Transport) {
         post<Unit>("threads", kind, id, "unread")
     }
 
+    /** The core's privacy preferences (Settings → Extras → Privacy); the core keeps them, see `/api/prefs`. */
+    suspend fun prefs(): CorePrefs = get("prefs")
+
+    /** Changes only the preferences given; returns all of them as saved. */
+    suspend fun setPrefs(keepRecalled: Boolean? = null, readReceipts: Boolean? = null, sendTyping: Boolean? = null): CorePrefs {
+        val body = buildJsonObject {
+            keepRecalled?.let { put("keepRecalled", it) }
+            readReceipts?.let { put("readReceipts", it) }
+            sendTyping?.let { put("sendTyping", it) }
+        }
+        return execute("PUT", path("prefs"), jsonBody(body.toString()))
+    }
+
     suspend fun typing(kind: String, id: String) {
         post<Unit>("threads", kind, id, "typing")
     }
@@ -595,6 +608,7 @@ class ApiClient internal constructor(rawTransport: Transport) {
         json.decodeFromJsonElement(ChatMessage.serializer(), obj.getValue("message")),
         notify = obj["notify"]?.jsonPrimitive?.booleanOrNull == true,
         threadName = obj.string("threadName"),
+        muted = obj["muted"]?.jsonPrimitive?.booleanOrNull == true,
     )
 
     private suspend inline fun <reified T> get(

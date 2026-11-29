@@ -26,6 +26,7 @@ use crate::api::{ListenerControl, ListenerStart, ProtoLogin, ZaloApi, ZaloLogin}
 use crate::errors::HttpError;
 use crate::log::{create_dir_private, CallTrace};
 use crate::replay::{BatchStats, ReplayHub};
+use crate::prefs::Prefs;
 use crate::socket_log::SocketLog;
 use crate::store::{
     delete_sync_record, normalize_message, raw_is_undo_without_target, recalled_message_id,
@@ -340,7 +341,7 @@ pub struct ZaloSession {
     data_dir: PathBuf,
     socket_log: SocketLog,
     credentials_file: PathBuf,
-    send_read_receipts: bool,
+    prefs: Prefs,
     inner: RwLock<SessionInner>,
     events_tx: broadcast::Sender<ServerBroadcastEvent>,
     state_tx: watch::Sender<SessionState>,
@@ -367,6 +368,8 @@ impl ZaloSession {
         login: Arc<dyn ZaloLogin>,
     ) -> Self {
         let credentials_file = data_dir.join("credentials.json");
+        // `send_read_receipts` is only the default; a saved preference wins.
+        let prefs = Prefs::load(&data_dir, send_read_receipts);
         let call_trace = CallTrace::new(&data_dir);
         let replay = ReplayHub::open(&data_dir, now_ms());
         let socket_log = SocketLog::open(&data_dir);
@@ -381,7 +384,7 @@ impl ZaloSession {
             data_dir,
             socket_log,
             credentials_file,
-            send_read_receipts,
+            prefs,
             inner: RwLock::new(SessionInner::default()),
             events_tx,
             state_tx,
@@ -393,6 +396,11 @@ impl ZaloSession {
             login,
             replay,
         }
+    }
+
+    /// Privacy preferences (`/api/prefs`).
+    pub fn prefs(&self) -> &Prefs {
+        &self.prefs
     }
 
     pub fn store(&self) -> &ChatStore {
@@ -422,6 +430,15 @@ impl ZaloSession {
             .read()
             .map(|s| s.status.clone())
             .unwrap_or_default()
+    }
+
+    /// Remembers which group a poll lives in (polls only carry their creator), so voting and
+    /// loading details can name its members. Live messages and imported history both call it.
+    pub fn remember_poll_group(&self, poll_id: i64, group_id: &str) {
+        if let Ok(mut s) = self.inner.write() {
+            s.remember_poll_group(poll_id, group_id.to_string());
+            s.invalidate_group_board(group_id);
+        }
     }
 
     pub fn own_id(&self) -> Option<String> {
@@ -1234,7 +1251,7 @@ impl ZaloSession {
                     .map(val_to_string)
                     .unwrap_or_default();
                 if !global_id.is_empty() {
-                    if let Some(updated) = self.store.apply_undo(&global_id) {
+                    if let Some(updated) = self.store.apply_undo_keeping(&global_id, self.prefs.get().keep_recalled) {
                         self.broadcast_message_updated(&updated);
                     }
                 }
@@ -1579,7 +1596,7 @@ impl ZaloSession {
                 self.flush_message_batch(b);
             }
             let already_stored = self.store.has_message(&recalled_id);
-            if let Some(updated) = self.store.apply_undo(&recalled_id) {
+            if let Some(updated) = self.store.apply_undo_keeping(&recalled_id, self.prefs.get().keep_recalled) {
                 self.broadcast_message_updated(&updated);
             }
             return Ingested::Undo { already_stored };
@@ -1605,10 +1622,7 @@ impl ZaloSession {
 
         if let Some(ref poll) = msg.attachment.as_ref().and_then(|a| a.poll.as_ref()) {
             if msg.thread_kind == ThreadKind::Group {
-                if let Ok(mut s) = self.inner.write() {
-                    s.remember_poll_group(poll.poll_id, msg.thread_id.clone());
-                    s.invalidate_group_board(&msg.thread_id);
-                }
+                self.remember_poll_group(poll.poll_id, &msg.thread_id);
             }
             if poll.event.is_some() {
                 self.broadcast_event(json!({
@@ -1648,7 +1662,12 @@ impl ZaloSession {
                     "message": public_msg,
                     "notify": notify,
                 });
-                if notify {
+                // Muted is the only reason not to notify: the app may still alert on a keyword.
+                let muted_only = !notify && self.muted_only_at(&public_msg, is_old, now_ms());
+                if muted_only {
+                    payload["muted"] = Value::Bool(true);
+                }
+                if notify || muted_only {
                     if let Some(obj) = payload.as_object_mut() {
                         obj.insert(
                             "threadName".to_string(),
@@ -2573,7 +2592,7 @@ impl ZaloSession {
             return Ok(());
         };
 
-        if self.send_read_receipts {
+        if self.prefs.get().read_receipts {
             let with_raw: Vec<&StoredMessage> =
                 unread.iter().filter(|m| m.raw.is_some()).collect();
             if !with_raw.is_empty() {
@@ -2675,6 +2694,10 @@ impl ZaloSession {
     }
 
     pub async fn send_typing(&self, kind: ThreadKind, thread_id: &str) -> Result<(), HttpError> {
+        // Typing is off: report success without telling Zalo (a web UI is covered too).
+        if !self.prefs.get().send_typing {
+            return Ok(());
+        }
         let client = self.api()?;
         client
             .send_typing_event(thread_id, to_thread_type(kind), None)
@@ -2738,6 +2761,17 @@ impl ZaloSession {
     /// [`NOTIFY_WINDOW_MARGIN_MS`] and its chat's read marker does not already cover it (plus the
     /// same not-ours / not-muted / not-on-screen rules).
     pub fn should_notify_at(&self, msg: &ChatMessage, is_old: bool, now: i64) -> bool {
+        self.notify_rules_at(msg, is_old, now, false)
+    }
+
+    /// True when the mute is the only thing keeping `msg` from notifying: it would notify in an
+    /// unmuted chat. The app uses it for keyword and mention alerts in muted chats.
+    pub fn muted_only_at(&self, msg: &ChatMessage, is_old: bool, now: i64) -> bool {
+        self.store.is_muted_at(msg.thread_kind, &msg.thread_id, now)
+            && self.notify_rules_at(msg, is_old, now, true)
+    }
+
+    fn notify_rules_at(&self, msg: &ChatMessage, is_old: bool, now: i64, ignore_mute: bool) -> bool {
         if msg.is_self || msg.recalled {
             return false;
         }
@@ -2755,7 +2789,7 @@ impl ZaloSession {
         } else if now - msg.ts > NOTIFY_MAX_AGE_MS {
             return false;
         }
-        if self.store.is_muted_at(msg.thread_kind, &msg.thread_id, now) {
+        if !ignore_mute && self.store.is_muted_at(msg.thread_kind, &msg.thread_id, now) {
             return false;
         }
         let key = thread_key(msg.thread_kind, &msg.thread_id);
@@ -4967,6 +5001,8 @@ mod tests {
             quote: None,
             mentions: vec![],
             recalled: false,
+            recalled_text: None,
+            recalled_attachment: None,
             reactions: vec![],
             mentions_me: false,
             status: None,
@@ -4982,6 +5018,51 @@ mod tests {
 
         session.set_presence(None, None);
         assert!(session.should_notify(&msg, false));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn muted_only_flags_just_the_mute() {
+        let dir = std::env::temp_dir().join(format!("zalo-sess-test-{:016x}", rand::random::<u64>()));
+        let store = ChatStore::in_memory();
+        let session = ZaloSession::new(store.clone(), dir.clone(), true);
+        let now = now_ms();
+        let mut msg = ChatMessage {
+            id: "1".into(),
+            cli_msg_id: "1".into(),
+            thread_id: "u1".into(),
+            thread_kind: ThreadKind::User,
+            from_id: "u1".into(),
+            from_name: "Alice".into(),
+            is_self: false,
+            ts: now,
+            msg_type: "webchat".into(),
+            text: "hi".into(),
+            attachment: None,
+            quote: None,
+            mentions: vec![],
+            recalled: false,
+            reactions: vec![],
+            mentions_me: false,
+            status: None,
+            seen_count: None,
+            otp: None,
+            recalled_text: None,
+            recalled_attachment: None,
+        };
+        // Not muted: it notifies, so there is nothing to flag.
+        assert!(!session.muted_only_at(&msg, false, now));
+        store.set_muted(ThreadKind::User, "u1", Some(-1));
+        assert!(!session.should_notify_at(&msg, false, now));
+        assert!(session.muted_only_at(&msg, false, now));
+        // Old history, own messages and the open chat stay quiet even when muted.
+        assert!(!session.muted_only_at(&msg, true, now));
+        session.set_presence(Some(ThreadKind::User), Some("u1"));
+        assert!(!session.muted_only_at(&msg, false, now));
+        session.set_presence(None, None);
+        msg.is_self = true;
+        assert!(!session.muted_only_at(&msg, false, now));
 
         let _ = fs::remove_dir_all(&dir);
     }

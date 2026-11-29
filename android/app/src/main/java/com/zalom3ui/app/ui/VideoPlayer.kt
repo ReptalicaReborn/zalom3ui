@@ -76,7 +76,13 @@ import kotlinx.coroutines.delay
  * [HandlerThread] (same reasoning as [VoicePlayback]: binder IPC must not block the UI thread).
  * Observable state is Compose snapshot state, which is safe to write from the worker thread.
  */
-internal class VideoController(private val url: String) {
+internal class VideoController(
+    private val url: String,
+    /** Restart at the end instead of stopping (GIF clips). */
+    private val loop: Boolean = false,
+    /** No sound at all, and no audio focus fuss (GIF clips). */
+    private val muted: Boolean = false,
+) {
     private val thread = HandlerThread("video-playback").apply { start() }
     private val handler = Handler(thread.looper)
 
@@ -154,6 +160,8 @@ internal class VideoController(private val url: String) {
                         .build(),
                 )
                 p.setDataSource(uri.toString())
+                p.isLooping = loop
+                if (muted) p.setVolume(0f, 0f)
                 surface?.let { p.setSurface(it) }
                 p.setOnVideoSizeChangedListener { mp, w, h ->
                     if (player === mp && !released) {
@@ -286,9 +294,9 @@ private const val CONTROLS_HIDE_MS = 3000L
 
 /** Full-screen in-app player for a remote video, using the platform [MediaPlayer]. */
 @Composable
-fun VideoPlayerDialog(url: String, thumb: String?, onDismiss: () -> Unit) {
+fun VideoPlayerDialog(url: String, thumb: String?, onDismiss: () -> Unit, loop: Boolean = false) {
     val context = LocalContext.current
-    val controller = remember(url) { VideoController(url) }
+    val controller = remember(url) { VideoController(url, loop = loop) }
     DisposableEffect(controller) {
         controller.start()
         onDispose { controller.release() }

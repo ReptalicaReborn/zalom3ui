@@ -1120,6 +1120,17 @@ pub fn parse_attachment(msg_type: &str, content: &Value, is_self: bool) -> Optio
         }
     }
 
+    // Zalo sometimes sends a GIF as a video message (an animated clip, often a .gif or looping .mp4). The
+    // clip's own name or URL says so; only those explicit signals turn a video back into a GIF.
+    if kind == AttachmentKind::Video
+        && [href.as_deref(), title.as_deref(), file_ext.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(names_a_gif)
+    {
+        kind = AttachmentKind::Gif;
+    }
+
     // Anything that is neither a known kind nor plain text is shown as a generic embed card.
     if kind == AttachmentKind::Other {
         kind = AttachmentKind::Embed;
@@ -1146,6 +1157,12 @@ pub fn parse_attachment(msg_type: &str, content: &Value, is_self: bool) -> Optio
     } else {
         None
     }
+}
+
+/// Whether a URL, file name or bare extension ends in `.gif` (query and fragment ignored).
+fn names_a_gif(s: &str) -> bool {
+    let path = s.split(['?', '#']).next().unwrap_or("");
+    path.eq_ignore_ascii_case("gif") || path.to_ascii_lowercase().ends_with(".gif")
 }
 
 const EMBED_TITLE_KEYS: &[&str] = &["mediaTitle", "title", "name", "headline", "caption"];
@@ -1438,6 +1455,8 @@ pub fn normalize_message(
         quote,
         mentions,
         recalled: false,
+        recalled_text: None,
+        recalled_attachment: None,
         reactions: None,
         delivered_to: None,
         seen_by: None,
@@ -1627,6 +1646,8 @@ pub fn to_public_message(m: &StoredMessage, own_id: Option<&str>) -> ChatMessage
         quote: m.quote.clone(),
         mentions: m.mentions.clone(),
         recalled: m.recalled,
+        recalled_text: m.recalled_text.clone(),
+        recalled_attachment: m.recalled_attachment.clone(),
         reactions,
         mentions_me,
         status,
@@ -2586,6 +2607,12 @@ impl ChatStore {
 
     /// Marks a message as recalled (undo), clearing attachment, quote, mentions, and reactions.
     pub fn apply_undo(&self, msg_id: &str) -> Option<StoredMessage> {
+        self.apply_undo_keeping(msg_id, false)
+    }
+
+    /// Like [`Self::apply_undo`]; with `keep_original`, a message that is not ours keeps its text
+    /// and attachment in `recalled_text`/`recalled_attachment` so the app can still show it.
+    pub fn apply_undo_keeping(&self, msg_id: &str, keep_original: bool) -> Option<StoredMessage> {
         let has_paths = self.inner.paths.is_some();
         let updated = {
             let mut s = self.inner.state.write().ok()?;
@@ -2595,6 +2622,11 @@ impl ChatStore {
                 .get_mut(&key)?
                 .iter_mut()
                 .find(|m| m.id == msg_id)?;
+            // Only the first recall keeps anything; a repeated one must not overwrite it with the placeholder.
+            if keep_original && !msg.is_self && !msg.recalled {
+                msg.recalled_text = Some(std::mem::take(&mut msg.text)).filter(|t| !t.is_empty());
+                msg.recalled_attachment = msg.attachment.take();
+            }
             msg.recalled = true;
             msg.text = "Message recalled".to_string();
             msg.attachment = None;
@@ -4028,6 +4060,31 @@ mod tests {
     }
 
     #[test]
+    fn kept_recall_survives_a_reload_and_only_for_messages_that_are_not_ours() {
+        let dir = temp_dir("zalo-keep-recalled");
+        {
+            let store = ChatStore::open(&dir);
+            store.add_message(make_msg("1", 1000, "a", "secret", false));
+            store.add_message(make_msg("2", 2000, "a", "mine", true));
+            store.add_message(make_msg("3", 3000, "a", "gone", false));
+            store.apply_undo_keeping("1", true).unwrap();
+            store.apply_undo_keeping("2", true).unwrap();
+            store.apply_undo_keeping("3", false).unwrap();
+            store.flush();
+        }
+        let store = ChatStore::open(&dir);
+        let msgs = store.get_messages(ThreadKind::User, "a", None, None);
+        let by = |id: &str| msgs.iter().find(|m| m.id == id).unwrap();
+        assert!(by("1").recalled && by("1").text == "Message recalled");
+        assert_eq!(by("1").recalled_text.as_deref(), Some("secret"));
+        assert_eq!(by("2").recalled_text, None);
+        assert_eq!(by("3").recalled_text, None);
+        let v = serde_json::to_value(by("1")).unwrap();
+        assert_eq!(v["recalledText"], json!("secret"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn official_account_flag_persists_and_serializes() {
         let dir = temp_dir("zalo-oa");
         {
@@ -4297,6 +4354,26 @@ mod tests {
         assert_eq!(video.width, Some(720));
         assert_eq!(video.height, Some(1280));
         assert_eq!(video.duration, Some(12500));
+
+        // A "video" that is really a GIF (by URL or by name) is a GIF; a plain clip stays a video.
+        let gif_url = parse_attachment(
+            "chat.video.msg",
+            &json!({ "href": "https://x/a.GIF?sig=1", "thumb": "https://x/a.jpg" }),
+            false,
+        )
+        .unwrap();
+        assert_eq!(gif_url.kind, Some(AttachmentKind::Gif));
+        let gif_title = parse_attachment(
+            "chat.video.msg",
+            &json!({ "href": "https://x/a.mp4", "title": "funny.gif" }),
+            false,
+        )
+        .unwrap();
+        assert_eq!(gif_title.kind, Some(AttachmentKind::Gif));
+        // A real GIF message keeps its kind even when the URL is an mp4.
+        let gif_mp4 =
+            parse_attachment("chat.gif", &json!({ "href": "https://x/a.mp4" }), false).unwrap();
+        assert_eq!(gif_mp4.kind, Some(AttachmentKind::Gif));
 
         let file = parse_attachment(
             "share.file",

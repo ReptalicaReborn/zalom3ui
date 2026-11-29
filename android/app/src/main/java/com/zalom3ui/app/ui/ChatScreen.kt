@@ -81,12 +81,16 @@ import androidx.compose.material.icons.automirrored.outlined.MissedVideoCall
 import androidx.compose.material.icons.automirrored.outlined.PhoneMissed
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
@@ -115,6 +119,8 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Add
@@ -147,6 +153,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -160,6 +167,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -223,7 +231,11 @@ import com.zalom3ui.app.data.GroupMember
 import com.zalom3ui.app.data.MuteOption
 import com.zalom3ui.app.data.PendingMessage
 import com.zalom3ui.app.data.Person
+import com.zalom3ui.app.data.HEART_KEY
 import com.zalom3ui.app.data.QUICK_REACTIONS
+import com.zalom3ui.app.data.canDoubleTapReact
+import com.zalom3ui.app.data.hasMyHeart
+import com.zalom3ui.app.data.savedKey
 import com.zalom3ui.app.data.Quote
 import com.zalom3ui.app.data.StickerInfo
 import com.zalom3ui.app.data.ThreadSummary
@@ -280,7 +292,7 @@ class ChatActions(
 /** Photos and videos picked at once from the system photo picker. */
 private const val MAX_PICKED_MEDIA = 20
 
-private enum class MessageAction { REPLY, COPY, FORWARD, PIN_NOTE, SELECT, RECALL, DELETE }
+private enum class MessageAction { REPLY, COPY, FORWARD, PIN_NOTE, SELECT, RECALL, DELETE, SAVE }
 
 /** Messages from the same person this close together are drawn as one group of bubbles. */
 private const val GROUP_GAP_MS = 5 * 60_000L
@@ -392,6 +404,7 @@ private fun ChatScreenContent(
     var showPinNoteDialog by rememberSaveable { mutableStateOf(false) }
     var showDisappearingDialog by rememberSaveable { mutableStateOf(false) }
     var showShareContactSheet by rememberSaveable { mutableStateOf(false) }
+    var showExportDialog by remember(chat.ref) { mutableStateOf(false) }
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var previewMediaUris by remember(chat.ref) { mutableStateOf<List<Uri>>(emptyList()) }
     var selectedIds by remember(chat.ref) { mutableStateOf(emptySet<String>()) }
@@ -526,9 +539,17 @@ private fun ChatScreenContent(
         selectedIds = if (msg.id in selectedIds) selectedIds - msg.id else selectedIds + msg.id
     }
 
+    MessageExtras.init(context)
+    val savedEnabled by MessageExtras.savedEnabled.collectAsState()
+    val savedMessages by MessageExtras.saved.collectAsState()
+
     val onAction: (ChatMessage, MessageAction) -> Unit = { msg, action ->
         menuFor = null
         when (action) {
+            MessageAction.SAVE -> {
+                val nowSaved = MessageExtras.toggleSaved(msg, chat.name)
+                Toast.makeText(context, if (nowSaved) "Saved" else "Removed from saved", Toast.LENGTH_SHORT).show()
+            }
             MessageAction.REPLY -> replyTo = msg
             MessageAction.COPY -> {
                 clipboard.setText(AnnotatedString(msg.text))
@@ -655,6 +676,7 @@ private fun ChatScreenContent(
                                 onMarkUnread = actions.onMarkUnread,
                                 onDisappearing = { showDisappearingDialog = true },
                                 onDelete = { dialog = "delete" },
+                                onExport = { showExportDialog = true },
                             )
                         },
                     )
@@ -679,6 +701,7 @@ private fun ChatScreenContent(
                     onPickSticker = { showStickers = true },
                     onSearchStickers = actions.onSearchStickers,
                     onSendSticker = actions.onSendSticker,
+                    onSendFiles = actions.onSendFiles,
                     onSendVoice = actions.onSendVoice,
                     replyTo = replyTo,
                     onCancelReply = { replyTo = null },
@@ -745,6 +768,7 @@ private fun ChatScreenContent(
                         onDismissPending = actions.onDismissPending,
                         onCancelOutbox = actions.onCancelOutbox,
                         onRetryOutbox = actions.onRetryOutbox,
+                        onDoubleTapReact = { actions.onReact(it, HEART_KEY) },
                     )
                     if (chat.loading && chat.messages.isEmpty()) {
                         if (reducedMotion) {
@@ -768,6 +792,8 @@ private fun ChatScreenContent(
                     isGroup = isGroup,
                     onDismiss = { menuFor = null },
                     onAction = { onAction(msg, it) },
+                    canSave = savedEnabled && !msg.recalled,
+                    isSaved = savedMessages.any { it.key == savedKey(msg.threadKind, msg.threadId, msg.id) },
                     onReact = { key ->
                         menuFor = null
                         actions.onReact(msg, key)
@@ -849,6 +875,10 @@ private fun ChatScreenContent(
         )
     }
 
+    if (showExportDialog) {
+        ExportChatDialog(kind = chat.kind, id = chat.id, chatName = chat.name, onDismiss = { showExportDialog = false })
+    }
+
     if (showDisappearingDialog) {
         DisappearingTimerDialog(
             currentTtlMs = disappearingTtlMs,
@@ -911,6 +941,10 @@ private fun ChatScreenContent(
                 actions.onSendSticker(it)
             },
             onDismiss = { showStickers = false },
+            onSendFile = {
+                showStickers = false
+                actions.onSendFiles(listOf(it))
+            },
         )
     }
 }
@@ -1082,7 +1116,9 @@ private fun ChatMenu(
     onMarkUnread: () -> Unit,
     onDisappearing: () -> Unit,
     onDelete: () -> Unit,
+    onExport: () -> Unit,
 ) {
+    val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = "Chat options") }
@@ -1131,6 +1167,12 @@ private fun ChatMenu(
                 open = false
                 onDisappearing()
             }
+            if (open && ExportPrefs.isEnabled(context)) {
+                MenuEntry("Export chat", Icons.Outlined.Share) {
+                    open = false
+                    onExport()
+                }
+            }
             HorizontalDivider()
             MenuEntry("Delete conversation", Icons.Outlined.Delete, destructive = true) {
                 open = false
@@ -1167,7 +1209,12 @@ private fun MessageList(
     onDismissPending: (String) -> Unit,
     onCancelOutbox: (String) -> Unit,
     onRetryOutbox: () -> Unit,
+    onDoubleTapReact: (ChatMessage) -> Unit = {},
 ) {
+    val doubleTapReact by MessageExtras.doubleTapHeart.collectAsState()
+    val savedOn by MessageExtras.savedEnabled.collectAsState()
+    val savedList by MessageExtras.saved.collectAsState()
+    val savedKeys = remember(savedList) { savedList.mapTo(HashSet()) { it.key } }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // Newest at the bottom: reverseLayout keeps the view pinned to the latest message.
@@ -1366,6 +1413,13 @@ private fun MessageList(
                                         onOpenUrl = { url ->
                                             if (selectionMode) onToggleSelect(msg) else onOpenUrl(url)
                                         },
+                                        // Only wired up when the setting is on: a double-tap detector delays single taps.
+                                        onDoubleTap = if (doubleTapReact && !selectionMode && canDoubleTapReact(msg)) {
+                                            { onDoubleTapReact(msg) }
+                                        } else {
+                                            null
+                                        },
+                                        saved = savedOn && savedKey(msg.threadKind, msg.threadId, msg.id) in savedKeys,
                                     )
                                 }
                             }
@@ -2083,8 +2137,19 @@ private fun MessageRow(
     onSwipeReply: () -> Unit,
     onOpenImage: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onDoubleTap: (() -> Unit)? = null,
+    saved: Boolean = false,
 ) {
     val self = msg.isSelf
+    var heartPop by remember { mutableIntStateOf(0) }
+    val onDoubleClick: (() -> Unit)? = onDoubleTap?.let { tap ->
+        {
+            // Pop only when the heart is being added, not removed.
+            val adding = !hasMyHeart(msg)
+            tap()
+            if (adding) heartPop++
+        }
+    }
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var dragOffset by remember { mutableFloatStateOf(0f) }
@@ -2140,6 +2205,9 @@ private fun MessageRow(
                         scaleY = 0.6f + 0.4f * progress
                     },
             )
+        }
+        if (heartPop > 0) {
+            HeartPop(heartPop, Modifier.align(if (self) Alignment.CenterEnd else Alignment.CenterStart).padding(horizontal = 48.dp))
         }
         Row(
             Modifier
@@ -2218,6 +2286,7 @@ private fun MessageRow(
                             firstOfRun = firstOfRun,
                             onClick = { if (selectionMode) onToggleSelect() },
                             onLongPress = onLongPress,
+                            onDoubleClick = onDoubleClick,
                         )
                     } else {
                         Bubble(
@@ -2230,6 +2299,8 @@ private fun MessageRow(
                             onOpenImage = onOpenImage,
                             onQuoteClick = onQuoteClick,
                             onOpenUrl = onOpenUrl,
+                            onDoubleClick = onDoubleClick,
+                            saved = saved,
                         )
                     }
                     if (msg.reactions.isNotEmpty()) {
@@ -2258,6 +2329,8 @@ private fun Bubble(
     onQuoteClick: (Quote) -> Unit,
     onOpenUrl: (String) -> Unit,
     shadowElevation: Dp = 0.dp,
+    onDoubleClick: (() -> Unit)? = null,
+    saved: Boolean = false,
 ) {
     val self = msg.isSelf
     val colors = LocalChatColors.current
@@ -2276,6 +2349,10 @@ private fun Bubble(
 
     val footer: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (saved) {
+                Icon(Icons.Filled.Bookmark, contentDescription = "Saved", tint = meta, modifier = Modifier.size(12.dp))
+                Spacer(Modifier.width(3.dp))
+            }
             Text(formatClock(msg.ts), style = MaterialTheme.typography.labelSmall, color = meta)
             if (self && !msg.recalled) {
                 Spacer(Modifier.width(4.dp))
@@ -2289,7 +2366,7 @@ private fun Bubble(
         color = container,
         contentColor = content,
         shadowElevation = shadowElevation,
-        modifier = Modifier.clip(shape).combinedClickable(onClick = onClick, onLongClick = onLongPress),
+        modifier = Modifier.clip(shape).combinedClickable(onClick = onClick, onLongClick = onLongPress, onDoubleClick = onDoubleClick),
     ) {
         if (isFramelessMedia && attachment != null) {
             val caption = attachment.caption()
@@ -2354,7 +2431,27 @@ private fun Bubble(
                     )
                 }
                 msg.quote?.let { q -> QuoteBlock(q.fromName, q.text, onOutgoing = self, onClick = { onQuoteClick(q) }) }
-                if (msg.recalled) {
+                if (msg.hasKeptOriginal) {
+                    // The original stays readable but dimmed, with a small tag saying it was taken back.
+                    val kept = msg.recalledAttachment?.takeIf { it.isShown() }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
+                        Icon(Icons.AutoMirrored.Outlined.Undo, null, tint = meta, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Recalled", style = MaterialTheme.typography.labelSmall, fontStyle = FontStyle.Italic, color = meta)
+                    }
+                    Column(Modifier.alpha(0.6f)) {
+                        if (kept != null) {
+                            AttachmentContent(kept, onOutgoing = self, onOpenImage = {})
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        val keptText = msg.recalledText ?: kept?.caption().orEmpty()
+                        if (keptText.isNotBlank() || kept == null) {
+                            Text(keptText.ifBlank { "Message recalled" }, style = MaterialTheme.typography.bodyLarge, color = content)
+                        }
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    footer()
+                } else if (msg.recalled) {
                     TextWithFooter(
                         text = AnnotatedString("Message recalled"),
                         style = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic),
@@ -2399,10 +2496,11 @@ private fun StickerBubble(
     firstOfRun: Boolean,
     onClick: () -> Unit = {},
     onLongPress: () -> Unit,
+    onDoubleClick: (() -> Unit)? = null,
 ) {
     Column(
         horizontalAlignment = if (msg.isSelf) Alignment.End else Alignment.Start,
-        modifier = Modifier.clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = onClick, onLongClick = onLongPress),
+        modifier = Modifier.clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = onClick, onLongClick = onLongPress, onDoubleClick = onDoubleClick),
     ) {
         if (isGroup && !msg.isSelf && firstOfRun && msg.fromName.isNotBlank()) {
             Text(
@@ -2675,6 +2773,8 @@ private fun FocusedMessageOverlay(
     onDismiss: () -> Unit,
     onAction: (MessageAction) -> Unit,
     onReact: (String) -> Unit,
+    canSave: Boolean = false,
+    isSaved: Boolean = false,
 ) {
     val fastSpatial: FiniteAnimationSpec<Float> = MaterialTheme.motionScheme.fastSpatialSpec()
     var appeared by remember(msg.id) { mutableStateOf(false) }
@@ -2773,6 +2873,26 @@ private fun FocusedMessageOverlay(
                         ToolbarActionItem("Copy", Icons.Outlined.ContentCopy) { onAction(MessageAction.COPY) }
                     }
                     ToolbarActionItem("Forward", Icons.AutoMirrored.Outlined.Forward) { onAction(MessageAction.FORWARD) }
+                    // Stars the sticker for the optional favorites row (Settings → Extras → Stickers).
+                    val stickerExtras = StickerExtrasStore.get(LocalContext.current)
+                    val ref = msg.attachment?.sticker
+                    val stickerUrl = msg.attachment?.remoteThumb
+                    if (stickerExtras.enabled && msg.attachment?.kind == "sticker" && ref != null && stickerUrl != null) {
+                        val starred = stickerExtras.book.isFavorite(ref.id)
+                        ToolbarActionItem(if (starred) "Unfavorite" else "Favorite", if (starred) Icons.Filled.Star else Icons.Outlined.StarBorder) {
+                            stickerExtras.toggleFavorite(StickerInfo(ref.id, ref.catId, ref.type, stickerUrl))
+                            onDismiss()
+                        }
+                    }
+                    // Optional "My stickers" (Settings → Extras → Stickers): keep a received picture for re-sending.
+                    val savable = msg.attachment?.takeIf { it.renderer().let { r -> r == MediaRenderer.PHOTO || r == MediaRenderer.ANIMATED_IMAGE } }?.let { it.remoteHref ?: it.remoteThumb }
+                    if (savable != null && MyStickerStore.get(LocalContext.current).enabled) {
+                        val saveAsSticker = rememberSaveAsSticker(savable, onDismiss)
+                        ToolbarActionItem("Save as sticker", Icons.Outlined.AddPhotoAlternate) { saveAsSticker() }
+                    }
+                    if (canSave) {
+                        ToolbarActionItem(if (isSaved) "Unsave" else "Save", if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder) { onAction(MessageAction.SAVE) }
+                    }
                     if (isGroup && msg.text.isNotBlank()) {
                         ToolbarActionItem("Pin note", Icons.Outlined.PushPin) { onAction(MessageAction.PIN_NOTE) }
                     }
@@ -2862,6 +2982,7 @@ private fun Composer(
     onPickSticker: () -> Unit,
     onSearchStickers: (String) -> Unit,
     onSendSticker: (StickerInfo) -> Unit,
+    onSendFiles: (List<Uri>) -> Unit,
     onSendVoice: (File) -> Unit,
     replyTo: ChatMessage?,
     onCancelReply: () -> Unit,
@@ -3071,6 +3192,7 @@ private fun Composer(
         val buttonSize = if (ultra) 116.dp else 48.dp
         val showSendButton = value.text.isNotBlank() || sending || (isRecording && recordingLocked)
 
+        ScheduledBanner(threadKey)
         Row(
             Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
             verticalAlignment = Alignment.Bottom,
@@ -3185,6 +3307,13 @@ private fun Composer(
 
             if (showSendButton) {
                 val isVoiceSend = isRecording && recordingLocked
+                if (!isRecording) {
+                    ScheduleSendButton(threadKey, value.text) {
+                        value = TextFieldValue("")
+                        mentioned.clear()
+                        onDraftChange("")
+                    }
+                }
                 FilledIconButton(
                     onClick = {
                         if (isVoiceSend) {
@@ -3330,6 +3459,7 @@ private fun Composer(
                 onSendSticker = { sticker ->
                     onSendSticker(sticker)
                 },
+                onSendFile = { onSendFiles(listOf(it)) },
             )
         }
     }
@@ -3742,7 +3872,7 @@ internal fun extractChatPhotoEntries(messages: List<ChatMessage>): List<Pair<Str
     messages.mapNotNull { msg ->
         if (msg.recalled) return@mapNotNull null
         val a = msg.attachment ?: return@mapNotNull null
-        if (a.kind != "photo" && a.kind != "gif") return@mapNotNull null
+        if (a.renderer().let { it != MediaRenderer.PHOTO && it != MediaRenderer.ANIMATED_IMAGE }) return@mapNotNull null
         val image = a.image ?: return@mapNotNull null
         val full = (a.href ?: image).takeIf { it.isNotBlank() } ?: return@mapNotNull null
         msg.id to full

@@ -39,6 +39,7 @@ import com.zalom3ui.app.data.SettingsStore
 import com.zalom3ui.app.data.ThreadRef
 import com.zalom3ui.app.data.isManuallyHidden
 import com.zalom3ui.app.data.isOfficialShownOverride
+import com.zalom3ui.app.ui.AlertPrefs
 import com.zalom3ui.app.ui.call.CallActivity
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -127,8 +128,8 @@ class MessageNotifier(
 
     private fun onEvent(event: ServerEvent) {
         when (event) {
-            is ServerEvent.Message -> if (event.notify) showUnlessOfficial(event.message, event.threadName)
-            is ServerEvent.Messages -> event.messages.forEach { if (it.notify) showUnlessOfficial(it.message, it.threadName) }
+            is ServerEvent.Message -> onMessage(event)
+            is ServerEvent.Messages -> event.messages.forEach { onMessage(it) }
             is ServerEvent.Read -> cancel(event.thread)
             is ServerEvent.CallIncoming -> showCall(event.call)
             is ServerEvent.CallEnded -> endCall(event.callId)
@@ -140,20 +141,30 @@ class MessageNotifier(
         }
     }
 
+    private fun onMessage(event: ServerEvent.Message) {
+        if (event.notify) {
+            showUnlessOfficial(event.message, event.threadName)
+        } else if (event.muted) {
+            // A muted chat is quiet unless the user asked for keyword or mention alerts (read fresh, so changes apply at once).
+            val reason = AlertPrefs(context).reasonFor(event.message) ?: return
+            showUnlessOfficial(event.message, event.threadName, reason)
+        }
+    }
+
     private fun hasPendingThreadChanges(): Boolean = threadsSyncedGen.get() < threadsEventGen.get()
 
     /** With "Hide official accounts" on, an Official Account's message posts no notification. */
-    private fun showUnlessOfficial(msg: ChatMessage, threadName: String) {
+    private fun showUnlessOfficial(msg: ChatMessage, threadName: String, reason: String? = null) {
         val key = ThreadRef(msg.threadKind, msg.threadId).key
         val hidden = settings.hiddenChats
         if (isManuallyHidden(hidden, key)) return
         if (msg.threadKind != "user" || !settings.hideOfficialAccounts || isOfficialShownOverride(hidden, key)) {
-            show(msg, threadName)
+            show(msg, threadName, reason)
             return
         }
         if (key in officialAccountKeys) return
         if (key in knownThreadKeys && !hasPendingThreadChanges()) {
-            show(msg, threadName)
+            show(msg, threadName, reason)
             return
         }
         val targetScope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -162,7 +173,7 @@ class MessageNotifier(
             if (key !in officialAccountKeys && (key !in knownThreadKeys || hasPendingThreadChanges())) {
                 refreshAvatarUrls(force = true)
             }
-            if (key !in officialAccountKeys) show(msg, threadName)
+            if (key !in officialAccountKeys) show(msg, threadName, reason)
         }
     }
 
@@ -180,7 +191,7 @@ class MessageNotifier(
         threadsSyncedGen.updateAndGet { prev -> maxOf(prev, targetGen) }
     }
 
-    private fun show(msg: ChatMessage, threadName: String) {
+    private fun show(msg: ChatMessage, threadName: String, reason: String? = null) {
         val ref = ThreadRef(msg.threadKind, msg.threadId)
         val isGroup = ref.kind == "group"
         val displayTitle = threadName.ifBlank { msg.fromName.ifBlank { "Chat" } }
@@ -374,6 +385,8 @@ class MessageNotifier(
                 .setWhen(msg.ts)
                 .addAction(reply)
                 .addAction(markRead)
+            // Says why a muted chat made noise.
+            if (reason != null) builder.setSubText(reason)
             resolvedThreadIcon?.let { icon ->
                 runCatching { builder.setLargeIcon(icon.toIcon(context)) }
             }

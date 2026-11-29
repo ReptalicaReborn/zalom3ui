@@ -170,7 +170,9 @@ data class Attachment(
     /** The picture to show for a photo, GIF or sticker (ignoring local phone URIs from history backups). */
     val image: String? get() = when (kind) {
         "sticker" -> remoteThumb
-        "photo", "gif" -> remoteThumb ?: remoteHref
+        "photo" -> remoteThumb ?: remoteHref
+        // Zalo also labels some GIFs as videos; those draw like GIFs too.
+        "gif", "video" -> com.zalom3ui.app.ui.gifPictureOf(this)
         else -> null
     }
 
@@ -237,6 +239,9 @@ data class ChatMessage(
     val quote: Quote? = null,
     val mentions: List<Mention> = emptyList(),
     val recalled: Boolean = false,
+    /** What a recalled message said, when "Keep recalled messages" was on as it was recalled (Settings → Extras). */
+    val recalledText: String? = null,
+    val recalledAttachment: Attachment? = null,
     val reactions: List<ReactionSummary> = emptyList(),
     val mentionsMe: Boolean = false,
     /** "sent", "delivered" or "seen"; only on our own messages. */
@@ -248,6 +253,9 @@ data class ChatMessage(
 ) {
     /** Plain text messages ("webchat" in Zalo) are the only kind the server can forward. */
     val isText: Boolean get() = !recalled && attachment == null && msgType == "webchat"
+
+    /** A recalled message whose original was kept. */
+    val hasKeptOriginal: Boolean get() = recalled && (recalledText != null || recalledAttachment != null)
 }
 
 /** Mirrors `ThreadSummary` in the server's src/store.ts. */
@@ -504,7 +512,13 @@ data class CurrentCall(
 sealed interface ServerEvent {
     data class Status(val status: SessionStatus) : ServerEvent
     /** [notify]: the server thinks a phone should show it (not mine, not muted, not open, not old). */
-    data class Message(val message: ChatMessage, val notify: Boolean = false, val threadName: String = "") : ServerEvent
+    data class Message(
+        val message: ChatMessage,
+        val notify: Boolean = false,
+        val threadName: String = "",
+        /** Only the chat's mute kept [notify] false: the message would have notified in an unmuted chat. */
+        val muted: Boolean = false,
+    ) : ServerEvent
     /** Several [Message]s that arrived together (a replay after reconnecting, a group's history), in order. */
     data class Messages(val messages: List<Message>) : ServerEvent
     /** The chat was read (here or in another client): its notification can go. */
@@ -541,3 +555,11 @@ sealed interface ServerEvent {
     /** A poll was created, voted on or closed: reload it if it is on screen. */
     data class PollChanged(val pollId: Long) : ServerEvent
 }
+
+/** The privacy switches the core applies itself (`/api/prefs`); all start as below, as before they existed. */
+@Serializable
+data class CorePrefs(
+    val keepRecalled: Boolean = false,
+    val readReceipts: Boolean = true,
+    val sendTyping: Boolean = true,
+)

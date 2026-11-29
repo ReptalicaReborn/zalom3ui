@@ -33,7 +33,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -87,6 +89,13 @@ class CallService : Service() {
         super.onCreate()
         synchronized(stateLock) {
             activeInstance = this
+        }
+        // The notification says "Recording" while a recording runs, so it is rebuilt when that changes.
+        scope.launch {
+            CallRecordingController.state.map { it.recording }.distinctUntilChanged().drop(1).collect {
+                val live = synchronized(stateLock) { !ending && callId.isNotEmpty() }
+                if (live) runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification()) }
+            }
         }
     }
 
@@ -160,6 +169,7 @@ class CallService : Service() {
 
         oldEvents?.cancel()
         oldMuteSync?.cancel()
+        CallRecordingController.onCallEnded()
         runCatching { oldMedia?.stop() }
         releaseWakeLock(oldWakeLock)
 
@@ -349,6 +359,9 @@ class CallService : Service() {
             return
         }
         _state.value = CallState.Connected(attachedId, attachedName, since, attachedAvatar)
+        CallRecordingController.onConnected(applicationContext, m, attachedName, _videoCall.value)
+        // The call may have ended while that ran; then nothing else would finish a recording it started.
+        if (synchronized(stateLock) { ending || gen != callGen }) CallRecordingController.onCallEnded()
         if (wantCam) {
             main.post {
                 val stillWanted = synchronized(stateLock) {
@@ -496,6 +509,7 @@ class CallService : Service() {
         }
         eventsToCancel?.cancel()
         muteSyncToCancel?.cancel()
+        CallRecordingController.onCallEnded()
         runCatching { mediaToStop?.stop() }
         releaseWakeLock(wakeLockToRelease)
         _cameraOn.value = false
@@ -544,6 +558,7 @@ class CallService : Service() {
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setOngoing(true)
             .setUsesChronometer(true)
+            .apply { if (CallRecordingController.state.value.recording) setContentText("Recording this call") }
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
@@ -574,6 +589,7 @@ class CallService : Service() {
         }
         eventsToCancel?.cancel()
         muteSyncToCancel?.cancel()
+        CallRecordingController.onCallEnded()
         runCatching { mediaToStop?.stop() }
         releaseWakeLock(wakeLockToRelease)
         scope.cancel()

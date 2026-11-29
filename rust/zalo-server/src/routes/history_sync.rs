@@ -316,6 +316,9 @@ pub trait HistorySyncDeps: Send + Sync + 'static {
     }
     fn store(&self) -> &ChatStore;
 
+    /// An imported group poll: the core must know its group, as for a live poll message.
+    fn remember_poll_group(&self, _poll_id: i64, _group_id: &str) {}
+
     fn call_file_service(
         &self,
         endpoint: String,
@@ -400,6 +403,10 @@ impl HistorySyncDeps for SessionSyncDeps {
 
     fn store(&self) -> &ChatStore {
         &self.store
+    }
+
+    fn remember_poll_group(&self, poll_id: i64, group_id: &str) {
+        self.session.remember_poll_group(poll_id, group_id);
     }
 
     fn call_file_service(
@@ -1318,6 +1325,7 @@ impl HistorySyncManager {
                 store,
                 |uid| self.deps.name_of(uid),
                 id_map.as_ref(),
+                |poll_id, group_id| self.deps.remember_poll_group(poll_id, group_id),
             );
             total.imported += conv_counts.imported;
             total.duplicates += conv_counts.duplicates;
@@ -1521,6 +1529,7 @@ pub fn import_conversation_into_store<F>(
     store: &ChatStore,
     name_of: F,
     id_map: Option<&BackupIdMap>,
+    mut on_group_poll: impl FnMut(i64, &str),
 ) -> HistorySyncCounts
 where
     F: Fn(&str) -> String,
@@ -1547,6 +1556,9 @@ where
         let mut msg = normalize_message(&raw.data, kind, &raw.thread_id, raw.is_self, Some(own_id));
         // Imported history is never quoted/reacted to, so omit raw copy to save memory & mark as history-only.
         msg.raw = None;
+        if let (ThreadKind::Group, Some(poll)) = (kind, msg.attachment.as_ref().and_then(|a| a.poll.as_ref())) {
+            on_group_poll(poll.poll_id, &raw.thread_id);
+        }
         let msg_id = msg.id.clone();
         if store.add_history_message(msg) {
             imported += 1;
@@ -1673,7 +1685,7 @@ mod tests {
 
     #[cfg(feature = "tcp")]
     use crate::config::Config;
-    use crate::types::StoredMessage;
+    use crate::types::{AttachmentKind, PollRef, StoredMessage};
 
     const OWN: &str = "555";
     const KEY_TEXT: &str = "00112233445566778899aabbccddeeff";
@@ -1961,6 +1973,8 @@ mod tests {
             quote: None,
             mentions: Vec::new(),
             recalled: false,
+            recalled_text: None,
+            recalled_attachment: None,
             reactions: None,
             delivered_to: None,
             seen_by: None,
@@ -1971,7 +1985,7 @@ mod tests {
         let conv = read_conversation(&fixture("sync_1001.db"), "1001", false)
             .unwrap()
             .unwrap();
-        let counts = import_conversation_into_store(&conv, OWN, &store, |_| String::new(), None);
+        let counts = import_conversation_into_store(&conv, OWN, &store, |_| String::new(), None, |_, _| {});
         assert_eq!(counts.imported, 6);
         assert_eq!(counts.duplicates, 2);
         assert_eq!(counts.skipped, 1);
@@ -1996,7 +2010,7 @@ mod tests {
         assert!(store.get_message("9003").unwrap().raw.is_none());
 
         // Re-importing adds nothing
-        let again = import_conversation_into_store(&conv, OWN, &store, |_| String::new(), None);
+        let again = import_conversation_into_store(&conv, OWN, &store, |_| String::new(), None, |_, _| {});
         assert_eq!(again.imported, 0);
 
         // Newer unread live message stays unread
@@ -2016,13 +2030,15 @@ mod tests {
             quote: None,
             mentions: Vec::new(),
             recalled: false,
+            recalled_text: None,
+            recalled_attachment: None,
             reactions: None,
             delivered_to: None,
             seen_by: None,
             raw: None,
             search_folded: Default::default(),
         });
-        import_conversation_into_store(&conv, OWN, &store2, |_| String::new(), None);
+        import_conversation_into_store(&conv, OWN, &store2, |_| String::new(), None, |_, _| {});
         assert_eq!(
             store2
                 .list_threads()
@@ -2032,6 +2048,92 @@ mod tests {
                 .unread,
             1
         );
+    }
+
+    fn poll_row(id: &str, ts: i64, text: &str, bin: zalo_media::sync::BinNet) -> zalo_media::sync::BackupRow {
+        zalo_media::sync::BackupRow {
+            global_msg_id: id.into(),
+            cli_msg_id: format!("c{id}"),
+            msg_type: 26,
+            ts,
+            sender_id: "1001".into(),
+            outgoing: None,
+            text: text.into(),
+            ttl: 0,
+            bin,
+        }
+    }
+
+    /// No real phone poll record is in the repo, so these rows are built to the live poll shape
+    /// (`title`, `action`, `params` with `pollId`), which is also what the BinNet attachment tags carry.
+    #[test]
+    fn imported_polls_and_poll_updates_match_live_ones() {
+        use zalo_media::sync::{BinNet, BinNetAttachment};
+        let store = ChatStore::in_memory();
+        store.set_own_id(Some(OWN.into()));
+        let attach_only = BinNet {
+            attachs: vec![BinNetAttachment {
+                title: "Ăn trưa gì?".into(),
+                action: "create".into(),
+                params: r#"{"pollId":777,"question":"Ăn trưa gì?"}"#.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let vote_attach = BinNet {
+            attachs: vec![BinNetAttachment {
+                title: "Ăn trưa gì?".into(),
+                action: "vote".into(),
+                params: r#"{"pollId":777}"#.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let conv = BackupConversation {
+            id: "777".into(),
+            is_group: true,
+            source_rows: 5,
+            columns: vec![],
+            rows: vec![
+                // The row text is the content JSON, poll id at the top level.
+                poll_row("p1", 1000, r#"{"poll_id":41,"question":"Phở hay bún?","action":"create"}"#, BinNet::default()),
+                // The row text is the content JSON, poll id in a params string.
+                poll_row("p2", 2000, r#"{"title":"Cà phê?","action":"create","params":"{\"pollId\":42}"}"#, BinNet::default()),
+                // The text is only the question; the poll lives in the BinNet attachment.
+                poll_row("p3", 3000, "Ăn trưa gì?", attach_only),
+                // A vote and a close on a poll are events, not new polls.
+                poll_row("p4", 4000, "Ăn trưa gì?", vote_attach),
+                poll_row("p5", 5000, r#"{"poll_id":41,"question":"Phở hay bún?","action":"close"}"#, BinNet::default()),
+            ],
+        };
+
+        let mut seen = Vec::new();
+        let counts = import_conversation_into_store(&conv, OWN, &store, |_| String::new(), None, |p, g| {
+            seen.push((p, g.to_string()));
+        });
+        assert_eq!(counts.imported, 5);
+        // Every poll row tells the core its group, as a live poll message does.
+        assert_eq!(seen.len(), 5);
+        assert!(seen.contains(&(41, "777".to_string())));
+        assert!(seen.contains(&(42, "777".to_string())));
+        assert!(seen.contains(&(777, "777".to_string())));
+
+        let poll_of = |id: &str| {
+            let m = store.get_message(id).unwrap();
+            assert_eq!(m.attachment.as_ref().unwrap().kind, Some(AttachmentKind::Poll), "{id}");
+            (m.text.clone(), m.attachment.unwrap().poll.unwrap())
+        };
+        let (text, p) = poll_of("p1");
+        assert_eq!(text, "[Poll] Phở hay bún?");
+        assert_eq!(p, PollRef { poll_id: 41, question: "Phở hay bún?".into(), event: None });
+        let (_, p) = poll_of("p2");
+        assert_eq!(p, PollRef { poll_id: 42, question: "Cà phê?".into(), event: None });
+        let (_, p) = poll_of("p3");
+        assert_eq!(p, PollRef { poll_id: 777, question: "Ăn trưa gì?".into(), event: None });
+        let (_, p) = poll_of("p4");
+        assert_eq!(p, PollRef { poll_id: 777, question: "Ăn trưa gì?".into(), event: Some("vote".into()) });
+        let (_, p) = poll_of("p5");
+        assert_eq!(p.event.as_deref(), Some("close"));
     }
 
     #[tokio::test]
