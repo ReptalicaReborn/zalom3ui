@@ -185,6 +185,9 @@ Gradle compiles the Rust core for the phone itself, once for 64-bit ARM and once
 using the NDK's clang), and packs each into its own APK (`app-arm64-v8a-*.apk`, `app-armeabi-v7a-*.apk`) next to the
 small Opus codec (`libzaloopus.so`, C). Rust tests: `cd rust && cargo test --workspace`.
 
+Release APKs are signed with the key in the repository's secrets when one is set, so each build installs over the one
+before; otherwise with the building machine's debug key. Setting it up: [docs/release-signing.md](docs/release-signing.md).
+
 | Folder | What it is |
 |---|---|
 | `rust/zalo-proto` | The Zalo web protocol: login, encryption, the chat WebSocket, the HTTP API |
