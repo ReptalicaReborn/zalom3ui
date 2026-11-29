@@ -1,5 +1,6 @@
 package com.zalom3ui.app.ui
 
+import android.net.Uri
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -74,10 +75,12 @@ fun StickerPickerContent(
     onSearch: (String) -> Unit,
     onPick: (StickerInfo) -> Unit,
     modifier: Modifier = Modifier,
+    onSendFile: (Uri) -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf(search.query.ifEmpty { STICKER_SUGGESTIONS.first() }) }
     // Recent and favorites are optional (Settings → Extras); with the switch off nothing here changes.
     val extras = StickerExtrasStore.get(LocalContext.current)
+    val mine = MyStickerStore.get(LocalContext.current)
     val pick: (StickerInfo) -> Unit = { sticker ->
         extras.recordSent(sticker)
         onPick(sticker)
@@ -117,8 +120,8 @@ fun StickerPickerContent(
                     columns = GridCells.Adaptive(88.dp),
                     modifier = Modifier.padding(horizontal = 8.dp),
                 ) {
-                    if (extras.enabled) {
-                        item(span = { GridItemSpan(maxLineSpan) }) { StickerShelves(extras, pick) }
+                    if (extras.enabled || mine.enabled) {
+                        item(span = { GridItemSpan(maxLineSpan) }) { StickerShelves(extras, mine, pick, onSendFile) }
                     }
                     items(search.results, key = { it.id }) { sticker ->
                         var menu by remember { mutableStateOf(false) }
@@ -156,12 +159,19 @@ fun StickerPickerContent(
 /** Zalo's sticker search: type a word (or pick one), tap a sticker to send it. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StickerSheet(search: StickerSearch, onSearch: (String) -> Unit, onPick: (StickerInfo) -> Unit, onDismiss: () -> Unit) {
+fun StickerSheet(
+    search: StickerSearch,
+    onSearch: (String) -> Unit,
+    onPick: (StickerInfo) -> Unit,
+    onDismiss: () -> Unit,
+    onSendFile: (Uri) -> Unit = {},
+) {
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         StickerPickerContent(
             search = search,
             onSearch = onSearch,
             onPick = onPick,
+            onSendFile = onSendFile,
             modifier = Modifier.fillMaxWidth().heightIn(min = 320.dp, max = 520.dp).padding(bottom = 16.dp),
         )
     }
