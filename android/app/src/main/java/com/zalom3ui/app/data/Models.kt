@@ -505,6 +505,8 @@ sealed interface ServerEvent {
     data class Status(val status: SessionStatus) : ServerEvent
     /** [notify]: the server thinks a phone should show it (not mine, not muted, not open, not old). */
     data class Message(val message: ChatMessage, val notify: Boolean = false, val threadName: String = "") : ServerEvent
+    /** Several [Message]s that arrived together (a replay after reconnecting, a group's history), in order. */
+    data class Messages(val messages: List<Message>) : ServerEvent
     /** The chat was read (here or in another client): its notification can go. */
     data class Read(val thread: ThreadRef) : ServerEvent
     data class CallIncoming(val call: IncomingCall) : ServerEvent

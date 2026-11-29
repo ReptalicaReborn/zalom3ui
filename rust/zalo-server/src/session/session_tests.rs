@@ -885,3 +885,83 @@ async fn opening_an_empty_group_waits_for_its_history_and_retries_after_a_failur
         .unwrap();
     assert_eq!(r.api.calls_to("get_group_chat_history").len(), 2);
 }
+
+/// The `message` events inside each event, in order: a `messages` event is unpacked.
+fn message_ids(events: &[Value]) -> Vec<Vec<String>> {
+    events
+        .iter()
+        .filter_map(|e| match e["type"].as_str() {
+            Some("message") => Some(vec![e["message"]["id"].as_str().unwrap().to_string()]),
+            Some("messages") => Some(
+                e["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|m| m["message"]["id"].as_str().unwrap().to_string())
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn messages_that_arrive_together_go_out_as_one_event_and_a_recall_keeps_its_place() {
+    let mut r = rig();
+    r.session
+        .testing_dispatch(WsEvent::Messages(vec![
+            incoming("1", 1000, json!({}), false),
+            incoming("2", 2000, json!({}), false),
+            // Recalls 1: what came before it is sent first, so the update finds the message.
+            incoming(
+                "u1",
+                3000,
+                json!({ "msgType": "chat.undo", "content": { "deleteMsg": 1, "globalMsgId": 1 } }),
+                false,
+            ),
+            incoming("3", 4000, json!({}), false),
+        ]))
+        .await;
+    let events = r.drain_events();
+    let order: Vec<&str> = events
+        .iter()
+        .filter_map(|e| e["type"].as_str())
+        .filter(|t| matches!(*t, "message" | "messages" | "message_updated"))
+        .collect();
+    assert_eq!(order, vec!["messages", "message_updated", "message"]);
+    assert_eq!(
+        message_ids(&events),
+        vec![vec!["1".to_string(), "2".to_string()], vec!["3".to_string()]]
+    );
+
+    // A single live message stays a plain `message` event.
+    r.ingest(incoming("4", 5000, json!({}), false)).await;
+    let events = r.drain_events();
+    assert_eq!(of_type(&events, "message").len(), 1);
+    assert!(of_type(&events, "messages").is_empty());
+}
+
+#[tokio::test]
+async fn a_long_replay_is_split_into_batches_and_none_is_lost() {
+    let mut r = rig();
+    let raws: Vec<RawWsMessage> = (0..450)
+        .map(|i| incoming(&format!("r{i}"), 1000 + i, json!({}), false))
+        .collect();
+    r.session
+        .testing_dispatch(WsEvent::OldMessages {
+            thread_type: ThreadType::User,
+            messages: raws,
+        })
+        .await;
+    let events = r.drain_events();
+    let batches = message_ids(&events);
+    // 450 single events would overrun the 64-event channel; three batches do not.
+    assert_eq!(
+        batches.iter().map(Vec::len).collect::<Vec<_>>(),
+        vec![MAX_MESSAGE_BATCH, MAX_MESSAGE_BATCH, 450 - 2 * MAX_MESSAGE_BATCH]
+    );
+    let all: Vec<String> = batches.into_iter().flatten().collect();
+    assert_eq!(all.len(), 450);
+    assert_eq!(all[0], "r0");
+    assert_eq!(all[449], "r449");
+}
