@@ -3071,6 +3071,7 @@ private fun Composer(
         val buttonSize = if (ultra) 116.dp else 48.dp
         val showSendButton = value.text.isNotBlank() || sending || (isRecording && recordingLocked)
 
+        ScheduledBanner(threadKey)
         Row(
             Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
             verticalAlignment = Alignment.Bottom,
@@ -3185,6 +3186,13 @@ private fun Composer(
 
             if (showSendButton) {
                 val isVoiceSend = isRecording && recordingLocked
+                if (!isRecording) {
+                    ScheduleSendButton(threadKey, value.text) {
+                        value = TextFieldValue("")
+                        mentioned.clear()
+                        onDraftChange("")
+                    }
+                }
                 FilledIconButton(
                     onClick = {
                         if (isVoiceSend) {
