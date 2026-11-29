@@ -123,6 +123,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Wallpaper
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
@@ -293,7 +294,7 @@ class ChatActions(
 /** Photos and videos picked at once from the system photo picker. */
 private const val MAX_PICKED_MEDIA = 20
 
-private enum class MessageAction { REPLY, COPY, FORWARD, PIN_NOTE, SELECT, RECALL, DELETE, SAVE }
+private enum class MessageAction { REPLY, COPY, FORWARD, PIN_NOTE, SELECT, RECALL, DELETE, SAVE, TRANSLATE }
 
 /** Messages from the same person this close together are drawn as one group of bubbles. */
 private const val GROUP_GAP_MS = 5 * 60_000L
@@ -561,6 +562,7 @@ private fun ChatScreenContent(
                 }
             }
             MessageAction.FORWARD -> actions.onForward(msg)
+            MessageAction.TRANSLATE -> MessageTranslation.translateNow(msg)
             MessageAction.PIN_NOTE -> {
                 val noteTitle = msg.text.trim()
                 if (isGroup && noteTitle.isNotEmpty()) {
@@ -806,6 +808,8 @@ private fun ChatScreenContent(
                 )
             }
         }
+        // Asks before a translation language model is downloaded (Settings → Extras → Translation).
+        TranslationDownloadPrompt()
     }
 
     reactionsFor?.let { msgId ->
@@ -2501,6 +2505,7 @@ private fun Bubble(
                         color = content,
                         footer = footer,
                     )
+                    TranslatedBlock(msg, content)
                     if (!self) {
                         val otp = remember(msg.otp, msg.text) { msg.otp ?: extractOtpCode(msg.text) }
                         if (otp != null) {
@@ -2922,6 +2927,12 @@ private fun FocusedMessageOverlay(
                         ToolbarActionItem("Copy", Icons.Outlined.ContentCopy) { onAction(MessageAction.COPY) }
                     }
                     ToolbarActionItem("Forward", Icons.AutoMirrored.Outlined.Forward) { onAction(MessageAction.FORWARD) }
+                    // Optional (Settings → Extras → Translation).
+                    MessageTranslation.init(LocalContext.current)
+                    val translateOn by MessageTranslation.enabled.collectAsState()
+                    if (translateOn && TranslationRules.canTranslateManually(msg.text, msg.isText)) {
+                        ToolbarActionItem("Translate", Icons.Outlined.Translate) { onAction(MessageAction.TRANSLATE) }
+                    }
                     // Stars the sticker for the optional favorites row (Settings → Extras → Stickers).
                     val stickerExtras = StickerExtrasStore.get(LocalContext.current)
                     val ref = msg.attachment?.sticker
