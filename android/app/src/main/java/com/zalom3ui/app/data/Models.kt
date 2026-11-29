@@ -170,7 +170,9 @@ data class Attachment(
     /** The picture to show for a photo, GIF or sticker (ignoring local phone URIs from history backups). */
     val image: String? get() = when (kind) {
         "sticker" -> remoteThumb
-        "photo", "gif" -> remoteThumb ?: remoteHref
+        "photo" -> remoteThumb ?: remoteHref
+        // Zalo also labels some GIFs as videos; those draw like GIFs too.
+        "gif", "video" -> com.zalom3ui.app.ui.gifPictureOf(this)
         else -> null
     }
 

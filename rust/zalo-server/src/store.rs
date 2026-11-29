@@ -1120,6 +1120,17 @@ pub fn parse_attachment(msg_type: &str, content: &Value, is_self: bool) -> Optio
         }
     }
 
+    // Zalo sometimes sends a GIF as a video message (an animated clip, often a .gif or looping .mp4). The
+    // clip's own name or URL says so; only those explicit signals turn a video back into a GIF.
+    if kind == AttachmentKind::Video
+        && [href.as_deref(), title.as_deref(), file_ext.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(names_a_gif)
+    {
+        kind = AttachmentKind::Gif;
+    }
+
     // Anything that is neither a known kind nor plain text is shown as a generic embed card.
     if kind == AttachmentKind::Other {
         kind = AttachmentKind::Embed;
@@ -1146,6 +1157,12 @@ pub fn parse_attachment(msg_type: &str, content: &Value, is_self: bool) -> Optio
     } else {
         None
     }
+}
+
+/// Whether a URL, file name or bare extension ends in `.gif` (query and fragment ignored).
+fn names_a_gif(s: &str) -> bool {
+    let path = s.split(['?', '#']).next().unwrap_or("");
+    path.eq_ignore_ascii_case("gif") || path.to_ascii_lowercase().ends_with(".gif")
 }
 
 const EMBED_TITLE_KEYS: &[&str] = &["mediaTitle", "title", "name", "headline", "caption"];
@@ -4337,6 +4354,26 @@ mod tests {
         assert_eq!(video.width, Some(720));
         assert_eq!(video.height, Some(1280));
         assert_eq!(video.duration, Some(12500));
+
+        // A "video" that is really a GIF (by URL or by name) is a GIF; a plain clip stays a video.
+        let gif_url = parse_attachment(
+            "chat.video.msg",
+            &json!({ "href": "https://x/a.GIF?sig=1", "thumb": "https://x/a.jpg" }),
+            false,
+        )
+        .unwrap();
+        assert_eq!(gif_url.kind, Some(AttachmentKind::Gif));
+        let gif_title = parse_attachment(
+            "chat.video.msg",
+            &json!({ "href": "https://x/a.mp4", "title": "funny.gif" }),
+            false,
+        )
+        .unwrap();
+        assert_eq!(gif_title.kind, Some(AttachmentKind::Gif));
+        // A real GIF message keeps its kind even when the URL is an mp4.
+        let gif_mp4 =
+            parse_attachment("chat.gif", &json!({ "href": "https://x/a.mp4" }), false).unwrap();
+        assert_eq!(gif_mp4.kind, Some(AttachmentKind::Gif));
 
         let file = parse_attachment(
             "share.file",

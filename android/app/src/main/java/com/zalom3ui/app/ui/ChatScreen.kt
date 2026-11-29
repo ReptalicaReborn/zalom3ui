@@ -2885,7 +2885,7 @@ private fun FocusedMessageOverlay(
                         }
                     }
                     // Optional "My stickers" (Settings → Extras → Stickers): keep a received picture for re-sending.
-                    val savable = msg.attachment?.takeIf { it.kind == "photo" || it.kind == "gif" }?.let { it.remoteHref ?: it.remoteThumb }
+                    val savable = msg.attachment?.takeIf { it.renderer().let { r -> r == MediaRenderer.PHOTO || r == MediaRenderer.ANIMATED_IMAGE } }?.let { it.remoteHref ?: it.remoteThumb }
                     if (savable != null && MyStickerStore.get(LocalContext.current).enabled) {
                         val saveAsSticker = rememberSaveAsSticker(savable, onDismiss)
                         ToolbarActionItem("Save as sticker", Icons.Outlined.AddPhotoAlternate) { saveAsSticker() }
@@ -3872,7 +3872,7 @@ internal fun extractChatPhotoEntries(messages: List<ChatMessage>): List<Pair<Str
     messages.mapNotNull { msg ->
         if (msg.recalled) return@mapNotNull null
         val a = msg.attachment ?: return@mapNotNull null
-        if (a.kind != "photo" && a.kind != "gif") return@mapNotNull null
+        if (a.renderer().let { it != MediaRenderer.PHOTO && it != MediaRenderer.ANIMATED_IMAGE }) return@mapNotNull null
         val image = a.image ?: return@mapNotNull null
         val full = (a.href ?: image).takeIf { it.isNotBlank() } ?: return@mapNotNull null
         msg.id to full
