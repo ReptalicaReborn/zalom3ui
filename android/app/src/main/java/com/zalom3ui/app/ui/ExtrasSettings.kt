@@ -21,6 +21,7 @@ fun ExtrasSettings() {
         add("Scheduled messages" to scheduledExtrasItems())
         add("Export" to exportExtrasItems())
         add("Stickers" to stickerExtrasItems())
+        add("Data" to dataSaverExtrasItems())
     }
     if (sections.isEmpty()) {
         Text(
