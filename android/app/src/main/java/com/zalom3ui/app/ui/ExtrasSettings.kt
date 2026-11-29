@@ -20,6 +20,7 @@ fun ExtrasSettings(onOpenSavedMessages: () -> Unit = {}) {
         // Each feature adds its section here: add("Title" to itsItems()). Most used first.
         add("Privacy" to privacyExtrasItems())
         add("Messages" to messageExtrasItems(onOpenSavedMessages))
+        add("Translation" to translationExtrasItems())
         add("Alerts" to alertExtrasItems())
         add("Stickers" to stickerExtrasItems())
         add("Scheduled messages" to scheduledExtrasItems())
