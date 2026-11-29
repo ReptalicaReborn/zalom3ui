@@ -127,6 +127,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.Coil
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.zalom3ui.app.data.Attachment
@@ -249,6 +250,7 @@ fun AttachmentContent(
                 aspect = mediaAspect(a.width, a.height),
                 edgeToEdge = edgeToEdge,
                 fallbackUrl = fallback,
+                sizeBytes = a.size,
                 onClick = { onOpenImage(fullUrl) },
             )
         }
@@ -267,6 +269,7 @@ fun AttachmentContent(
                         url = thumb,
                         aspect = mediaAspect(a.width, a.height),
                         edgeToEdge = edgeToEdge,
+                        sizeBytes = a.size,
                         onClick = { videoUrl?.let { playUrl = it } },
                     )
                 } else {
@@ -389,8 +392,14 @@ private fun MediaFrame(
     aspect: Float,
     edgeToEdge: Boolean = false,
     fallbackUrl: String? = null,
+    sizeBytes: Long? = null,
     onClick: () -> Unit,
 ) {
+    // Data saver: on a metered network the picture waits for a tap, unless Coil already has it cached.
+    val saver = LocalDataSaver.current
+    var tapped by remember(url) { mutableStateOf(false) }
+    val allowNetwork = mayUseNetwork(saver.enabled, saver.metered, tapped)
+    var blocked by remember(url, allowNetwork) { mutableStateOf(false) }
     var activeUrl by remember(url, fallbackUrl) { mutableStateOf(url) }
     val frameMod = if (edgeToEdge) {
         // Crop-scaled images draw past their bounds unless clipped (tall thumbnails spilled over the next message).
@@ -423,7 +432,9 @@ private fun MediaFrame(
     // RAM cache hits and Loading->Success transitions don't recompose MediaFrame.
     val loaded = remember(activeUrl, attempt) { mutableStateOf(false) }
     val clickMod = Modifier.clickable {
-        if (failed) {
+        if (blocked) {
+            tapped = true
+        } else if (failed) {
             // Tap to try again now.
             activeUrl = url
             attempt += 1
@@ -432,14 +443,18 @@ private fun MediaFrame(
         }
     }
     Box(frameMod.then(clickMod)) {
-        if (failed && !retriesLeft) {
+        if (blocked) {
+            DataSaverPlaceholder(sizeBytes)
+        } else if (failed && !retriesLeft) {
             MediaUnavailablePlaceholder()
         } else {
             MediaPlaceholder(Modifier.drawWithContent { if (!loaded.value) drawContent() })
         }
         val context = LocalContext.current
-        val request = remember(activeUrl, attempt) {
-            ImageRequest.Builder(context).data(activeUrl).build()
+        val request = remember(activeUrl, attempt, allowNetwork) {
+            ImageRequest.Builder(context).data(activeUrl)
+                .networkCachePolicy(if (allowNetwork) CachePolicy.ENABLED else CachePolicy.DISABLED)
+                .build()
         }
         AsyncImage(
             model = request,
@@ -447,7 +462,10 @@ private fun MediaFrame(
             contentScale = ContentScale.Crop,
             onState = { state ->
                 loaded.value = state is AsyncImagePainter.State.Success
-                if (state is AsyncImagePainter.State.Error) {
+                if (state is AsyncImagePainter.State.Error && !allowNetwork) {
+                    // Not cached and held back by the data saver: show the tap-to-load placeholder, no retries.
+                    blocked = true
+                } else if (state is AsyncImagePainter.State.Error) {
                     if (fallbackUrl != null && activeUrl != fallbackUrl) {
                         activeUrl = fallbackUrl
                     } else {
@@ -484,6 +502,21 @@ private fun MediaPlaceholder(modifier: Modifier = Modifier) {
         modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHighest),
         contentAlignment = Alignment.Center,
     ) { Icon(Icons.Outlined.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+}
+
+/** Same-size stand-in for a photo the data saver held back; tapping it loads the picture. */
+@Composable
+private fun DataSaverPlaceholder(sizeBytes: Long?) {
+    Column(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(Icons.Outlined.Download, contentDescription = "Tap to download", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (sizeBytes != null && sizeBytes > 0) {
+            Text(formatSize(sizeBytes), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
 }
 
 @Composable
