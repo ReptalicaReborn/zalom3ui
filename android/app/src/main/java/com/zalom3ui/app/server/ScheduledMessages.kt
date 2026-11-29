@@ -26,8 +26,8 @@ import kotlinx.coroutines.sync.withLock
  * the process (for example Stay connected is "While open" and the app was closed), nothing is sent until Zalỏ runs
  * again; then everything overdue is sent at once, oldest first.
  *
- * Sending uses the same call as the notification Reply action ([ApiClient.send] on the on-device core, which starts the
- * core if needed). A message leaves the queue only after the send succeeded, so a crash can repeat one but not lose it.
+ * Sending uses [ApiClient.send] on the client the settings ask for: the on-device core (started if needed) or the remote
+ * server. A message leaves the queue only after the send succeeded, so a crash can repeat one but not lose it.
  */
 object ScheduledMessages {
     private const val PREFS = "extras_scheduled"
@@ -100,11 +100,14 @@ object ScheduledMessages {
         val context = appContext ?: return
         sendMutex.withLock {
             val due = synchronized(lock) { queue.due(System.currentTimeMillis()) }
+            if (due.isEmpty()) return
+            // No client while a remote server is chosen but has no address yet: keep them for later.
+            val api = ApiClient.forSettings(context) ?: return
             for (message in due) {
                 // It may have been cancelled while an earlier one was sending.
                 if (synchronized(lock) { queue.items.none { it.id == message.id } }) continue
                 try {
-                    ApiClient.onDevice(context).send(message.kind, message.threadId, message.text)
+                    api.send(message.kind, message.threadId, message.text)
                     cancel(message.id)
                 } catch (e: CancellationException) {
                     throw e
