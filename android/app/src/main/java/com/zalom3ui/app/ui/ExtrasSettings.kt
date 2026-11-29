@@ -20,6 +20,7 @@ fun ExtrasSettings() {
         // Each feature adds its section here: add("Title" to itsItems()).
         add("Scheduled messages" to scheduledExtrasItems())
         add("Export" to exportExtrasItems())
+        add("Call recording" to callRecordingExtrasItems())
     }
     if (sections.isEmpty()) {
         Text(

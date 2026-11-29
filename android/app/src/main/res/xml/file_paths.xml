@@ -3,4 +3,5 @@
     <cache-path name="shared" path="shared/" />
     <cache-path name="camera" path="camera/" />
     <cache-path name="voice" path="voice/" />
+    <files-path name="call_recordings" path="call_recordings/" />
 </paths>

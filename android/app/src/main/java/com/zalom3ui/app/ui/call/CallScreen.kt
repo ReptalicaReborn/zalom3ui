@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Videocam
@@ -43,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface as M3Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -59,6 +61,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.zalom3ui.app.call.CallRecordingController
 import com.zalom3ui.app.ui.Avatar
 import com.zalom3ui.app.ui.LocalUltraExpressive
 import com.zalom3ui.app.ui.avatarColors
@@ -210,6 +213,7 @@ fun CallScreen(
                 Spacer(Modifier.height(16.dp))
                 Text(it, style = MaterialTheme.typography.bodyMedium, color = scheme.error, textAlign = TextAlign.Center)
             }
+            RecordingIndicator(Modifier.padding(top = 12.dp))
             Box(Modifier.weight(1f))
             when (state.phase) {
                 is CallPhase.Ringing -> RingingButtons(state, onAnswer, onAnswerWithVideo, onDecline)
@@ -316,6 +320,7 @@ private fun RingingButtons(state: CallScreenState, onAnswer: () -> Unit, onAnswe
 
 @Composable
 private fun ConnectedButtons(state: CallScreenState, onHangUp: () -> Unit, onToggleMute: () -> Unit, onToggleSpeaker: () -> Unit) {
+    val rec by CallRecordingController.state.collectAsState()
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(28.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             ToggleButton(
@@ -330,6 +335,14 @@ private fun ConnectedButtons(state: CallScreenState, onHangUp: () -> Unit, onTog
                 state.speakerOn,
                 onToggleSpeaker,
             )
+            if (rec.available) {
+                ToggleButton(
+                    Icons.Filled.FiberManualRecord,
+                    if (rec.recording) "Stop" else "Record",
+                    rec.recording,
+                    CallRecordingController::toggle,
+                )
+            }
         }
         HangUpButton(onHangUp)
     }

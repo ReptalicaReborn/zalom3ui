@@ -108,6 +108,10 @@ class EngineCallMedia(private val context: Context) : CallMedia {
         sender = s
     }
 
+    override fun setAudioTap(tap: CallAudioTap?) {
+        engine?.tap = tap
+    }
+
     @Synchronized
     override fun switchCamera() {
         frontCamera = !frontCamera
