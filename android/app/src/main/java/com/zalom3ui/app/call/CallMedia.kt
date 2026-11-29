@@ -37,6 +37,9 @@ interface CallMedia {
     fun setCameraOn(on: Boolean) = Unit
 
     fun switchCamera() = Unit
+
+    /** Where the call recorder taps the audio; null removes it. Media without an audio engine ignores it. */
+    fun setAudioTap(tap: CallAudioTap?) = Unit
 }
 
 /** Used until the real engine is plugged into [CallMediaFactory]: the call stays connected but silent. */

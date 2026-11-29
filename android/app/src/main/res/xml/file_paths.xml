@@ -5,4 +5,5 @@
     <cache-path name="voice" path="voice/" />
     <!-- My stickers: pictures kept for re-sending, read by the normal send path. -->
     <files-path name="mystickers" path="mystickers/" />
+    <files-path name="call_recordings" path="call_recordings/" />
 </paths>

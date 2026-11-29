@@ -17,14 +17,15 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun ExtrasSettings(onOpenSavedMessages: () -> Unit = {}) {
     val sections = buildList<Pair<String, List<@Composable () -> Unit>>> {
-        // Each feature adds its section here: add("Title" to itsItems()).
-        add("Scheduled messages" to scheduledExtrasItems())
-        add("Export" to exportExtrasItems())
-        add("Stickers" to stickerExtrasItems())
-        add("Data" to dataSaverExtrasItems())
-        add("Alerts" to alertExtrasItems())
+        // Each feature adds its section here: add("Title" to itsItems()). Most used first.
         add("Privacy" to privacyExtrasItems())
         add("Messages" to messageExtrasItems(onOpenSavedMessages))
+        add("Alerts" to alertExtrasItems())
+        add("Stickers" to stickerExtrasItems())
+        add("Scheduled messages" to scheduledExtrasItems())
+        add("Call recording" to callRecordingExtrasItems())
+        add("Export" to exportExtrasItems())
+        add("Data" to dataSaverExtrasItems())
     }
     if (sections.isEmpty()) {
         Text(
