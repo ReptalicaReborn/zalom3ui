@@ -26,6 +26,7 @@ fun ExtrasSettings(onOpenSavedMessages: () -> Unit = {}) {
         add("Scheduled messages" to scheduledExtrasItems())
         add("Call recording" to callRecordingExtrasItems())
         add("Export" to exportExtrasItems())
+        add("Chat wallpaper" to wallpaperExtrasItems())
         add("Data" to dataSaverExtrasItems())
     }
     if (sections.isEmpty()) {

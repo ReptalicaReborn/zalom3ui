@@ -122,6 +122,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
@@ -405,6 +406,7 @@ private fun ChatScreenContent(
     var showDisappearingDialog by rememberSaveable { mutableStateOf(false) }
     var showShareContactSheet by rememberSaveable { mutableStateOf(false) }
     var showExportDialog by remember(chat.ref) { mutableStateOf(false) }
+    var showWallpaperDialog by remember(chat.ref) { mutableStateOf(false) }
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var previewMediaUris by remember(chat.ref) { mutableStateOf<List<Uri>>(emptyList()) }
     var selectedIds by remember(chat.ref) { mutableStateOf(emptySet<String>()) }
@@ -677,6 +679,7 @@ private fun ChatScreenContent(
                                 onDisappearing = { showDisappearingDialog = true },
                                 onDelete = { dialog = "delete" },
                                 onExport = { showExportDialog = true },
+                                onWallpaper = { showWallpaperDialog = true },
                             )
                         },
                     )
@@ -744,6 +747,8 @@ private fun ChatScreenContent(
                     )
                 }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
+                    // Behind the list only; draws nothing unless a wallpaper is set.
+                    ChatWallpaperLayer(chat.ref.key)
                     MessageList(
                         chat = chat,
                         typing = typing,
@@ -873,6 +878,10 @@ private fun ChatScreenContent(
                 actions.onCreateGroupNote(noteText)
             },
         )
+    }
+
+    if (showWallpaperDialog) {
+        ChatWallpaperDialog(chatKey = chat.ref.key, onDismiss = { showWallpaperDialog = false })
     }
 
     if (showExportDialog) {
@@ -1117,6 +1126,7 @@ private fun ChatMenu(
     onDisappearing: () -> Unit,
     onDelete: () -> Unit,
     onExport: () -> Unit,
+    onWallpaper: () -> Unit,
 ) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
@@ -1172,6 +1182,10 @@ private fun ChatMenu(
                     open = false
                     onExport()
                 }
+            }
+            MenuEntry("Chat wallpaper", Icons.Outlined.Wallpaper) {
+                open = false
+                onWallpaper()
             }
             HorizontalDivider()
             MenuEntry("Delete conversation", Icons.Outlined.Delete, destructive = true) {
