@@ -206,7 +206,7 @@ fun ChatInfoScreen(
             if (a.kind !in setOf("photo", "gif", "video")) return@mapNotNull null
             val thumb = a.image ?: a.remoteThumb ?: return@mapNotNull null
             val full = a.remoteHref ?: thumb
-            SharedMediaItem(id = msg.id, thumbUrl = thumb, fullUrl = full, isVideo = a.kind == "video")
+            SharedMediaItem(id = msg.id, thumbUrl = thumb, fullUrl = full, isVideo = a.renderer().let { it == MediaRenderer.VIDEO || it == MediaRenderer.LOOPING_VIDEO })
         }
     }
     val sharedPhotos = remember(sharedMedia) {

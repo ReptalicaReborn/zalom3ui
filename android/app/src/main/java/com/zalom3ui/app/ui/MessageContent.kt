@@ -35,6 +35,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -127,6 +128,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.Coil
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
+import coil.decode.BitmapFactoryDecoder
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -159,10 +161,11 @@ fun Attachment.isShown(): Boolean = kind in SHOWN_KINDS &&
     (href != null || thumb != null || title != null || description != null || otp != null || actionLabel != null || kind in setOf("photo", "gif", "video"))
 
 /** Whether a photo, GIF, or video has a remote URL that can be rendered frameless. */
-fun Attachment.hasRenderableMedia(): Boolean = when (kind) {
-    "photo", "gif" -> image != null
-    "video" -> remoteThumb != null || remoteHref != null
-    else -> false
+fun Attachment.hasRenderableMedia(): Boolean = when (renderer()) {
+    MediaRenderer.PHOTO, MediaRenderer.ANIMATED_IMAGE -> image != null
+    MediaRenderer.LOOPING_VIDEO -> image != null || remoteHref != null
+    MediaRenderer.VIDEO -> remoteThumb != null || remoteHref != null
+    null -> false
 }
 
 /** Caption under a photo or video, when the sender wrote one (ignoring local phone content/file URIs). */
@@ -233,89 +236,58 @@ fun AttachmentContent(
 ) {
     val context = LocalContext.current
     when (a.kind) {
-        "photo", "gif" -> {
-            val image = a.image
-            if (image == null) {
-                UnavailableMediaRow(
-                    label = if (a.kind == "gif") "GIF unavailable" else "Photo unavailable",
-                    isVideo = false,
-                    onOutgoing = onOutgoing,
-                )
-                return
-            }
-            val fullUrl = a.remoteHref ?: image
-            val fallback = fullUrl.takeIf { it != image }
-            MediaFrame(
-                url = image,
-                aspect = mediaAspect(a.width, a.height),
-                edgeToEdge = edgeToEdge,
-                fallbackUrl = fallback,
-                sizeBytes = a.size,
-                onClick = { onOpenImage(fullUrl) },
-            )
-        }
-        "video" -> {
-            var playUrl by remember { mutableStateOf<String?>(null) }
-            playUrl?.let { VideoPlayerDialog(url = it, thumb = a.remoteThumb, onDismiss = { playUrl = null }) }
-            val thumb = a.remoteThumb
-            val videoUrl = a.remoteHref
-            if (thumb == null && videoUrl == null) {
-                UnavailableMediaRow(label = "Video unavailable", isVideo = true, onOutgoing = onOutgoing)
-                return
-            }
-            Box(modifier = Modifier.clipToBounds(), contentAlignment = Alignment.Center) {
-                if (thumb != null) {
-                    MediaFrame(
-                        url = thumb,
+        "photo", "gif", "video" -> when (a.renderer()) {
+            MediaRenderer.LOOPING_VIDEO -> {
+                var playUrl by remember { mutableStateOf<String?>(null) }
+                playUrl?.let { VideoPlayerDialog(url = it, thumb = a.image, onDismiss = { playUrl = null }, loop = true) }
+                val videoUrl = a.remoteHref
+                if (videoUrl == null) {
+                    UnavailableMediaRow(label = "GIF unavailable", isVideo = false, onOutgoing = onOutgoing)
+                } else {
+                    GifVideoBubble(
+                        videoUrl = videoUrl,
+                        poster = a.image,
                         aspect = mediaAspect(a.width, a.height),
                         edgeToEdge = edgeToEdge,
                         sizeBytes = a.size,
-                        onClick = { videoUrl?.let { playUrl = it } },
-                    )
-                } else {
-                    val placeholderMod = if (edgeToEdge) {
-                        Modifier
-                            .widthIn(max = 280.dp)
-                            .fillMaxWidth()
-                            .aspectRatio(16f / 9f)
-                    } else {
-                        Modifier
-                            .width(220.dp)
-                            .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(12.dp))
-                    }
-                    Box(
-                        placeholderMod
-                            .background(Color.Black)
-                            .then(
-                                if (videoUrl != null) {
-                                    Modifier.clickable { playUrl = videoUrl }
-                                } else {
-                                    Modifier
-                                },
-                            ),
-                    )
-                }
-                Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.55f), contentColor = Color.White) {
-                    Icon(Icons.Filled.PlayArrow, contentDescription = "Play video", modifier = Modifier.padding(10.dp).size(28.dp))
-                }
-                a.duration?.let {
-                    Text(
-                        formatDuration(it),
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(8.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.55f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        onOpen = { playUrl = videoUrl },
                     )
                 }
             }
+            MediaRenderer.VIDEO -> VideoBubble(a, onOutgoing, edgeToEdge)
+            else -> {
+                val isGif = a.isGifLike()
+                val image = a.image
+                if (image == null) {
+                    UnavailableMediaRow(
+                        label = if (isGif) "GIF unavailable" else "Photo unavailable",
+                        isVideo = false,
+                        onOutgoing = onOutgoing,
+                    )
+                    return
+                }
+                val fullUrl = a.remoteHref ?: image
+                // A GIF shows the animated file itself; if that fails, its still thumbnail.
+                val fallback = if (isGif) a.remoteThumb?.takeIf { it != image } else fullUrl.takeIf { it != image }
+                // Reduced motion: first frame only, a tap plays it (the next tap opens it).
+                val reducedMotion = LocalReducedMotion.current
+                var played by remember(image) { mutableStateOf(false) }
+                val still = isGif && reducedMotion && !played
+                MediaFrame(
+                    url = image,
+                    aspect = mediaAspect(a.width, a.height),
+                    edgeToEdge = edgeToEdge,
+                    fallbackUrl = fallback,
+                    sizeBytes = a.size,
+                    staticFrame = still,
+                    onClick = { if (still) played = true else onOpenImage(fullUrl) },
+                )
+            }
         }
         "voice" -> VoiceClip(a, onOutgoing)
-        "file" -> CardRow(
+        "file" -> if (a.isStreamableAudio()) {
+            AudioFileClip(a, onOutgoing)
+        } else CardRow(
             icon = { FileBadge(a.fileExt ?: a.title?.substringAfterLast('.', "")) },
             title = a.title ?: "File",
             subtitle = listOfNotNull(a.size?.let(::formatSize), a.fileExt?.uppercase()).joinToString(" · ").ifBlank { null },
@@ -334,6 +306,71 @@ fun AttachmentContent(
             onOutgoing = onOutgoing,
             onClick = a.href?.let { href -> { openExternally(context, href) } },
         )
+    }
+}
+
+/** A video: its preview with a play button. One tap opens the player, which starts playing by itself. */
+@Composable
+private fun VideoBubble(a: Attachment, onOutgoing: Boolean, edgeToEdge: Boolean) {
+    var playUrl by remember { mutableStateOf<String?>(null) }
+    playUrl?.let { VideoPlayerDialog(url = it, thumb = a.remoteThumb, onDismiss = { playUrl = null }) }
+    val thumb = a.remoteThumb
+    val videoUrl = a.remoteHref
+    if (thumb == null && videoUrl == null) {
+        UnavailableMediaRow(label = "Video unavailable", isVideo = true, onOutgoing = onOutgoing)
+        return
+    }
+    Box(modifier = Modifier.clipToBounds(), contentAlignment = Alignment.Center) {
+        if (thumb != null) {
+            MediaFrame(
+                url = thumb,
+                aspect = mediaAspect(a.width, a.height),
+                edgeToEdge = edgeToEdge,
+                sizeBytes = a.size,
+                // A held-back or failed preview must not swallow the tap meant to play the video.
+                passThroughTaps = true,
+                onClick = { videoUrl?.let { playUrl = it } },
+            )
+        } else {
+            val placeholderMod = if (edgeToEdge) {
+                Modifier
+                    .widthIn(max = 280.dp)
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+            } else {
+                Modifier
+                    .width(220.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(12.dp))
+            }
+            Box(
+                placeholderMod
+                    .background(Color.Black)
+                    .then(
+                        if (videoUrl != null) {
+                            Modifier.clickable { playUrl = videoUrl }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
+        }
+        Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.55f), contentColor = Color.White) {
+            Icon(Icons.Filled.PlayArrow, contentDescription = "Play video", modifier = Modifier.padding(10.dp).size(28.dp))
+        }
+        a.duration?.let {
+            Text(
+                formatDuration(it),
+                color = Color.White,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            )
+        }
     }
 }
 
@@ -386,13 +423,37 @@ private fun UnavailableMediaRow(label: String, isVideo: Boolean, onOutgoing: Boo
     }
 }
 
+/** The bubble-sized frame a photo, GIF or video preview is drawn in. */
+internal fun mediaFrameModifier(edgeToEdge: Boolean, aspect: Float): Modifier = if (edgeToEdge) {
+    // Crop-scaled images draw past their bounds unless clipped (tall thumbnails spilled over the next message).
+    Modifier
+        .widthIn(max = 280.dp)
+        .fillMaxWidth()
+        .height(edgeToEdgeFrameHeightDp(aspect).dp)
+        .clipToBounds()
+} else {
+    Modifier
+        .widthIn(max = 260.dp)
+        .fillMaxWidth()
+        .aspectRatio(aspect)
+        .heightIn(max = 360.dp)
+        .clip(RoundedCornerShape(12.dp))
+}
+
+/**
+ * [passThroughTaps]: for a video or GIF whose preview is only decoration, a tap on a held-back or failed preview
+ * still reaches [onClick]. [staticFrame] draws only the first frame of an animated image. [overlay] sits on top.
+ */
 @Composable
-private fun MediaFrame(
+internal fun MediaFrame(
     url: String,
     aspect: Float,
     edgeToEdge: Boolean = false,
     fallbackUrl: String? = null,
     sizeBytes: Long? = null,
+    passThroughTaps: Boolean = false,
+    staticFrame: Boolean = false,
+    overlay: @Composable BoxScope.() -> Unit = {},
     onClick: () -> Unit,
 ) {
     // Data saver: on a metered network the picture waits for a tap, unless Coil already has it cached.
@@ -401,21 +462,7 @@ private fun MediaFrame(
     val allowNetwork = mayUseNetwork(saver.enabled, saver.metered, tapped)
     var blocked by remember(url, allowNetwork) { mutableStateOf(false) }
     var activeUrl by remember(url, fallbackUrl) { mutableStateOf(url) }
-    val frameMod = if (edgeToEdge) {
-        // Crop-scaled images draw past their bounds unless clipped (tall thumbnails spilled over the next message).
-        Modifier
-            .widthIn(max = 280.dp)
-            .fillMaxWidth()
-            .height(edgeToEdgeFrameHeightDp(aspect).dp)
-            .clipToBounds()
-    } else {
-        Modifier
-            .widthIn(max = 260.dp)
-            .fillMaxWidth()
-            .aspectRatio(aspect)
-            .heightIn(max = 360.dp)
-            .clip(RoundedCornerShape(12.dp))
-    }
+    val frameMod = mediaFrameModifier(edgeToEdge, aspect)
     // A photo we just sent can fail to load until Zalo has processed the upload, so a failure is retried a few
     // times (and on tap) before it counts. Each attempt is a new request; Coil caches no failures.
     var attempt by remember(url, fallbackUrl) { mutableStateOf(0) }
@@ -432,14 +479,18 @@ private fun MediaFrame(
     // RAM cache hits and Loading->Success transitions don't recompose MediaFrame.
     val loaded = remember(activeUrl, attempt) { mutableStateOf(false) }
     val clickMod = Modifier.clickable {
-        if (blocked) {
-            tapped = true
-        } else if (failed) {
+        when (frameTap(blocked, failed, passThroughTaps)) {
+            FrameTap.LOAD_PREVIEW -> tapped = true
+            FrameTap.LOAD_PREVIEW_AND_OPEN -> {
+                tapped = true
+                onClick()
+            }
             // Tap to try again now.
-            activeUrl = url
-            attempt += 1
-        } else {
-            onClick()
+            FrameTap.RETRY_PREVIEW -> {
+                activeUrl = url
+                attempt += 1
+            }
+            FrameTap.OPEN -> onClick()
         }
     }
     Box(frameMod.then(clickMod)) {
@@ -451,9 +502,11 @@ private fun MediaFrame(
             MediaPlaceholder(Modifier.drawWithContent { if (!loaded.value) drawContent() })
         }
         val context = LocalContext.current
-        val request = remember(activeUrl, attempt, allowNetwork) {
+        val request = remember(activeUrl, attempt, allowNetwork, staticFrame) {
             ImageRequest.Builder(context).data(activeUrl)
                 .networkCachePolicy(if (allowNetwork) CachePolicy.ENABLED else CachePolicy.DISABLED)
+                // Reduced motion: the platform bitmap decoder reads just the first frame of a GIF or animated WebP.
+                .apply { if (staticFrame) decoderFactory(BitmapFactoryDecoder.Factory()) }
                 .build()
         }
         AsyncImage(
@@ -485,6 +538,7 @@ private fun MediaFrame(
             },
             modifier = Modifier.matchParentSize(),
         )
+        overlay()
     }
 }
 
@@ -497,7 +551,7 @@ internal fun imageUrlExtension(url: String?): String =
         .take(8).lowercase().ifEmpty { "none" }
 
 @Composable
-private fun MediaPlaceholder(modifier: Modifier = Modifier) {
+internal fun MediaPlaceholder(modifier: Modifier = Modifier) {
     Box(
         modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerHighest),
         contentAlignment = Alignment.Center,
@@ -1125,7 +1179,7 @@ object VoicePlayback {
 
     private fun showPlaybackError(appContext: Context) {
         mainHandler.post {
-            Toast.makeText(appContext, "Couldn't play this voice message", Toast.LENGTH_SHORT).show()
+            Toast.makeText(appContext, "Couldn't play this audio", Toast.LENGTH_SHORT).show()
         }
     }
 }
