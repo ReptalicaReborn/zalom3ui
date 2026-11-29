@@ -115,6 +115,7 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Add
@@ -392,6 +393,7 @@ private fun ChatScreenContent(
     var showPinNoteDialog by rememberSaveable { mutableStateOf(false) }
     var showDisappearingDialog by rememberSaveable { mutableStateOf(false) }
     var showShareContactSheet by rememberSaveable { mutableStateOf(false) }
+    var showExportDialog by remember(chat.ref) { mutableStateOf(false) }
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var previewMediaUris by remember(chat.ref) { mutableStateOf<List<Uri>>(emptyList()) }
     var selectedIds by remember(chat.ref) { mutableStateOf(emptySet<String>()) }
@@ -655,6 +657,7 @@ private fun ChatScreenContent(
                                 onMarkUnread = actions.onMarkUnread,
                                 onDisappearing = { showDisappearingDialog = true },
                                 onDelete = { dialog = "delete" },
+                                onExport = { showExportDialog = true },
                             )
                         },
                     )
@@ -847,6 +850,10 @@ private fun ChatScreenContent(
                 actions.onCreateGroupNote(noteText)
             },
         )
+    }
+
+    if (showExportDialog) {
+        ExportChatDialog(kind = chat.kind, id = chat.id, chatName = chat.name, onDismiss = { showExportDialog = false })
     }
 
     if (showDisappearingDialog) {
@@ -1082,7 +1089,9 @@ private fun ChatMenu(
     onMarkUnread: () -> Unit,
     onDisappearing: () -> Unit,
     onDelete: () -> Unit,
+    onExport: () -> Unit,
 ) {
+    val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = "Chat options") }
@@ -1130,6 +1139,12 @@ private fun ChatMenu(
             MenuEntry("Disappearing messages", Icons.Outlined.Timer) {
                 open = false
                 onDisappearing()
+            }
+            if (open && ExportPrefs.isEnabled(context)) {
+                MenuEntry("Export chat", Icons.Outlined.Share) {
+                    open = false
+                    onExport()
+                }
             }
             HorizontalDivider()
             MenuEntry("Delete conversation", Icons.Outlined.Delete, destructive = true) {
