@@ -578,8 +578,13 @@ async fn the_replay_notifies_through_the_event_stream_while_the_window_is_open()
     )
     .await;
     let events = r.drain_events();
-    let messages = of_type(&events, "message");
+    // The two arrive together, as one `messages` event holding both `message` events.
+    assert!(of_type(&events, "message").is_empty());
+    let batches = of_type(&events, "messages");
+    assert_eq!(batches.len(), 1);
+    let messages: Vec<&Value> = batches[0]["events"].as_array().unwrap().iter().collect();
     assert_eq!(messages.len(), 2);
+    assert!(messages.iter().all(|e| e["type"] == "message"));
     let recent = messages
         .iter()
         .find(|e| e["message"]["id"] == "recent")

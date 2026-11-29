@@ -1493,8 +1493,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             is ServerEvent.ThreadsChanged -> scheduleRefreshThreads(api)
-            is ServerEvent.Message -> onMessage(api, event.message)
-            is ServerEvent.MessageUpdated -> onMessageUpdated(event.message)
+            is ServerEvent.Message -> onMessages(api, listOf(event.message))
+            is ServerEvent.Messages -> onMessages(api, event.messages.map { it.message })
+            is ServerEvent.MessageUpdated -> onMessagesUpdated(listOf(event.message))
+            is ServerEvent.MessagesUpdated -> onMessagesUpdated(event.messages)
             is ServerEvent.MessageDeleted -> {
                 updateChat(event.thread) { it.copy(messages = it.messages.filterNot { m -> m.id == event.id }) }
                 if (_state.value.selected?.id == event.id) _state.update { it.copy(selected = null) }
@@ -1514,37 +1516,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun onMessage(api: ApiClient, msg: ChatMessage) {
-        val ref = ThreadRef(msg.threadKind, msg.threadId)
-        val inOpenChat = _state.value.chat?.ref == ref
-        updateChat(ref) { it.copy(messages = merge(it.messages, listOf(msg))) }
-        // A new message from someone ends their typing indicator.
-        if (!msg.isSelf) _state.update { it.copy(typing = it.typing - ref.key) }
+    /**
+     * New messages: one live message, or many that arrived together (a replay, a group's history). Each part of the
+     * state is updated once for all of them, so a burst redraws the chat and the list once and marks the chat read
+     * once, instead of once per message.
+     */
+    private suspend fun onMessages(api: ApiClient, msgs: List<ChatMessage>) {
+        if (msgs.isEmpty()) return
+        val openRef = _state.value.chat?.ref
+        val byThread = msgs.groupBy { ThreadRef(it.threadKind, it.threadId) }
 
-        val known = _state.value.threads.any { it.ref == ref }
-        if (!known) {
-            scheduleRefreshThreads(api)
-        } else {
-            _state.update { s ->
-                val threads = s.threads.map { t ->
-                    if (t.ref != ref) return@map t
-                    val unread = if (msg.isSelf || inOpenChat) 0 else t.unread + 1
-                    t.copy(lastMessage = msg, unread = unread)
-                }
-                s.copy(threads = sortThreads(threads))
-            }
+        val forOpen = openRef?.let { byThread[it] }
+        if (openRef != null && forOpen != null) {
+            // If a message came twice in one batch, its last copy wins.
+            val incoming = forOpen.asReversed().distinctBy { it.id }
+            updateChat(openRef) { it.copy(messages = merge(it.messages, incoming)) }
         }
-        if (inOpenChat && !msg.isSelf) markRead(api, ref)
+        // A new message from someone ends their typing indicator.
+        val stoppedTyping = byThread.filterValues { list -> list.any { !it.isSelf } }.keys.map { it.key }
+        if (stoppedTyping.isNotEmpty()) {
+            _state.update { s -> if (stoppedTyping.none { it in s.typing }) s else s.copy(typing = s.typing - stoppedTyping.toSet()) }
+        }
+
+        val known = _state.value.threads.mapTo(HashSet()) { it.ref }
+        if (byThread.keys.any { it !in known }) scheduleRefreshThreads(api)
+        _state.update { s ->
+            var changed = false
+            val threads = s.threads.map { t ->
+                val list = byThread[t.ref] ?: return@map t
+                changed = true
+                val inOpenChat = t.ref == openRef
+                // My own message means I have read the chat (on another device, perhaps).
+                val unread = list.fold(t.unread) { n, m -> if (m.isSelf || inOpenChat) 0 else n + 1 }
+                val newest = list.maxBy { it.ts }
+                // History can be older than what the list shows: it never replaces a newer last message.
+                val last = t.lastMessage
+                t.copy(lastMessage = if (last == null || newest.ts >= last.ts) newest else last, unread = unread)
+            }
+            if (changed) s.copy(threads = sortThreads(threads)) else s
+        }
+        if (openRef != null && forOpen?.any { !it.isSelf } == true) markRead(api, openRef)
     }
 
-    private fun onMessageUpdated(msg: ChatMessage) {
-        val ref = ThreadRef(msg.threadKind, msg.threadId)
-        updateChat(ref) { chat -> chat.copy(messages = chat.messages.map { if (it.id == msg.id) msg else it }) }
+    /** Changed messages (one, or many from a receipt or reactions): the chat and the list are updated once. */
+    private fun onMessagesUpdated(msgs: List<ChatMessage>) {
+        if (msgs.isEmpty()) return
+        val byId = msgs.associateBy { it.id }
+        val openRef = _state.value.chat?.ref
+        if (openRef != null && msgs.any { ThreadRef(it.threadKind, it.threadId) == openRef }) {
+            updateChat(openRef) { chat ->
+                var changed = false
+                val messages = chat.messages.map { m -> byId[m.id]?.also { changed = true } ?: m }
+                if (changed) chat.copy(messages = messages) else chat
+            }
+        }
         _state.update { s ->
-            s.copy(
-                selected = if (s.selected?.id == msg.id) msg else s.selected,
-                threads = s.threads.map { t -> if (t.lastMessage?.id == msg.id) t.copy(lastMessage = msg) else t },
-            )
+            val selected = s.selected?.let { byId[it.id] } ?: s.selected
+            var changed = selected !== s.selected
+            val threads = s.threads.map { t ->
+                t.lastMessage?.let { byId[it.id] }?.let { changed = true; t.copy(lastMessage = it) } ?: t
+            }
+            if (changed) s.copy(selected = selected, threads = threads) else s
         }
     }
 

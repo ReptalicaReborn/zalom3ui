@@ -54,6 +54,8 @@ const MAX_LOOKED_UP_USERS: usize = 2_000;
 /// Opening a group with fewer cached messages than this fetches its history from Zalo (once a session).
 const GROUP_HISTORY_MIN_CACHED: usize = 20;
 const MAX_GROUP_HISTORY_FETCHED: usize = 2_000;
+/// The most `message` events one `messages` event carries (a long replay goes out in several).
+const MAX_MESSAGE_BATCH: usize = 200;
 const SEEN_RECEIPT_LIMIT: usize = 50;
 const RESUME_RETRY_MIN_MS: u64 = 5_000;
 const RESUME_RETRY_MAX_MS: u64 = 60_000;
@@ -194,7 +196,7 @@ pub fn mute_until(option: MuteOption) -> i64 {
     }
 }
 
-/// What [`ZaloSession::ingest_raw`] did with one raw message (the replay report counts these).
+/// What [`ZaloSession::ingest_raw_into`] did with one raw message (the replay report counts these).
 enum Ingested {
     Message {
         ts: i64,
@@ -1192,9 +1194,7 @@ impl ZaloSession {
                 debug!("Received Zalo WebSocket cipher key");
             }
             WsEvent::Messages(msgs) => {
-                for raw in msgs {
-                    let _ = self.ingest_raw(raw, false, generation);
-                }
+                self.ingest_batch(msgs, false, generation, |_| {});
             }
             WsEvent::OldMessages {
                 thread_type,
@@ -1202,25 +1202,21 @@ impl ZaloSession {
             } if thread_type == ThreadType::User && self.take_poke_reply(now_ms()) => {
                 // The answer to an ask after an empty 501: stored as history (it may notify while
                 // the notify window is open), and kept out of the connect's replay report.
-                for raw in messages {
-                    let _ = self.ingest_raw(raw, true, generation);
-                }
+                self.ingest_batch(messages, true, generation, |_| {});
             }
             WsEvent::OldMessages {
                 thread_type,
                 messages,
             } => {
                 let mut stats = BatchStats::default();
-                for raw in messages {
-                    match self.ingest_raw(raw, true, generation) {
-                        Ingested::Message {
-                            ts,
-                            id,
-                            already_stored,
-                        } => stats.add(ts, &id, already_stored),
-                        Ingested::Undo { already_stored } => stats.add_untimed(already_stored),
-                    }
-                }
+                self.ingest_batch(messages, true, generation, |ingested| match ingested {
+                    Ingested::Message {
+                        ts,
+                        id,
+                        already_stored,
+                    } => stats.add(ts, &id, already_stored),
+                    Ingested::Undo { already_stored } => stats.add_untimed(already_stored),
+                });
                 let kind = from_thread_type(thread_type);
                 if let Some(last_id) = self.replay.record_batch(now_ms(), kind, stats) {
                     handle.request_old_messages(thread_type, Some(last_id));
@@ -1228,9 +1224,7 @@ impl ZaloSession {
             }
             WsEvent::OldPageMessages(msgs) => {
                 // History pageMsgs outside the paged replay: stored, never notify, no replay stats.
-                for raw in msgs {
-                    let _ = self.ingest_raw(raw, true, generation);
-                }
+                self.ingest_batch(msgs, true, generation, |_| {});
             }
             WsEvent::Undo(undo) => {
                 let global_id = undo
@@ -1246,9 +1240,11 @@ impl ZaloSession {
                 }
             }
             WsEvent::Reactions { reactions, .. } => {
+                let mut changed = Vec::new();
                 for r in reactions {
-                    self.handle_reaction_event(&r);
+                    self.handle_reaction_event(&r, &mut changed);
                 }
+                self.broadcast_messages_updated(changed);
             }
             WsEvent::Typing {
                 thread_type,
@@ -1529,11 +1525,49 @@ impl ZaloSession {
         }
     }
 
-    fn ingest_raw(
+    /// Ingests many messages that arrived together and sends their `message` events as one
+    /// `messages` event (see [`Self::flush_message_batch`]), so a client updates once per batch,
+    /// not once per message, and a burst cannot overrun the event channel.
+    fn ingest_batch(
+        self: &Arc<Self>,
+        raws: Vec<RawWsMessage>,
+        is_old: bool,
+        generation: u64,
+        mut on_ingested: impl FnMut(Ingested),
+    ) {
+        let mut batch = Vec::new();
+        for raw in raws {
+            on_ingested(self.ingest_raw_into(raw, is_old, generation, Some(&mut batch)));
+        }
+        self.flush_message_batch(&mut batch);
+    }
+
+    /// Broadcasts the collected `message` events: one stays a plain `message` event, more go out
+    /// as `{"type":"messages","events":[...]}` in order.
+    fn flush_message_batch(&self, batch: &mut Vec<Value>) {
+        match batch.len() {
+            0 => {}
+            1 => {
+                if let Some(event) = batch.pop() {
+                    self.broadcast_event(event);
+                }
+            }
+            _ => self.broadcast_event(json!({
+                "type": "messages",
+                "events": std::mem::take(batch),
+            })),
+        }
+    }
+
+    /// Stores one message from Zalo and tells clients; with `batch`, its `message` event is
+    /// collected there instead of broadcast. Anything that changes an earlier message (a recall, a delete) first sends what
+    /// was collected, so clients see the events in the order they happened.
+    fn ingest_raw_into(
         self: &Arc<Self>,
         raw: RawWsMessage,
         is_old: bool,
         generation: u64,
+        mut batch: Option<&mut Vec<Value>>,
     ) -> Ingested {
         if raw_is_undo_without_target(&raw.data) {
             // A recall/delete record naming no message (e.g. the echo of a delete-for-me): never
@@ -1541,6 +1575,9 @@ impl ZaloSession {
             return Ingested::Undo { already_stored: false };
         }
         if let Some(recalled_id) = recalled_message_id(&raw.data) {
+            if let Some(b) = batch.as_mut() {
+                self.flush_message_batch(b);
+            }
             let already_stored = self.store.has_message(&recalled_id);
             if let Some(updated) = self.store.apply_undo(&recalled_id) {
                 self.broadcast_message_updated(&updated);
@@ -1550,6 +1587,9 @@ impl ZaloSession {
         let kind = from_thread_type(raw.thread_type);
         let own_id = self.own_id();
         if let Some(sync) = delete_sync_record(&raw.data, raw.is_self, own_id.as_deref()) {
+            if let Some(b) = batch.as_mut() {
+                self.flush_message_batch(b);
+            }
             // Our own "Delete for me" echoed to this device: remove the referenced messages (the
             // record itself is never a bubble, even when it names no target).
             self.apply_delete_sync(kind, &raw.thread_id, &raw.data, &sync);
@@ -1616,7 +1656,15 @@ impl ZaloSession {
                         );
                     }
                 }
-                self.broadcast_event(payload);
+                match batch {
+                    Some(b) => {
+                        b.push(payload);
+                        if b.len() >= MAX_MESSAGE_BATCH {
+                            self.flush_message_batch(b);
+                        }
+                    }
+                    None => self.broadcast_event(payload),
+                }
 
                 if thread_kind == ThreadKind::User {
                     let thread = self.store.get_thread(ThreadKind::User, &thread_id);
@@ -1739,7 +1787,8 @@ impl ZaloSession {
         });
     }
 
-    fn handle_reaction_event(&self, r: &Value) {
+    /// Applies one reaction record; the messages it changed are added to `changed`.
+    fn handle_reaction_event(&self, r: &Value, changed: &mut Vec<StoredMessage>) {
         let Some(data) = r.get("data") else {
             return;
         };
@@ -1760,7 +1809,7 @@ impl ZaloSession {
                     .unwrap_or_default();
                 if !g_msg_id.is_empty() {
                     if let Some(updated) = self.store.apply_reaction(&g_msg_id, &uid_from, r_icon) {
-                        self.broadcast_message_updated(&updated);
+                        changed.push(updated);
                     }
                 }
             }
@@ -1773,6 +1822,7 @@ impl ZaloSession {
         };
         let kind = from_thread_type(thread_type);
         let own_id = self.own_id();
+        let mut changed = Vec::new();
         for item in arr {
             let msg_id = item
                 .get("msgId")
@@ -1800,11 +1850,11 @@ impl ZaloSession {
             }
             .or_else(|| self.store.find_message(&msg_id).map(|m| m.thread_id));
             if let Some(tid) = thread_id {
-                for m in self.store.apply_receipt(kind, &tid, &msg_id, &delivered, &seen) {
-                    self.broadcast_message_updated(&m);
-                }
+                // In a 1:1 chat one receipt covers every earlier message we sent: often dozens.
+                changed.extend(self.store.apply_receipt(kind, &tid, &msg_id, &delivered, &seen));
             }
         }
+        self.broadcast_messages_updated(changed);
     }
 
     fn handle_seen_event(&self, thread_type: ThreadType, data: &Value) {
@@ -1812,6 +1862,7 @@ impl ZaloSession {
             return;
         };
         let own_id = self.own_id();
+        let mut changed = Vec::new();
         for item in arr {
             let msg_id = item
                 .get("msgId")
@@ -1848,9 +1899,7 @@ impl ZaloSession {
                         .filter(|u| own_id.as_deref() != Some(u.as_str()))
                         .collect();
                     if !msg_id.is_empty() && !seen_by.is_empty() {
-                        for m in self.store.apply_seen(ThreadKind::Group, &tid, &msg_id, &seen_by) {
-                            self.broadcast_message_updated(&m);
-                        }
+                        changed.extend(self.store.apply_seen(ThreadKind::Group, &tid, &msg_id, &seen_by));
                     }
                     if is_self {
                         if let Some(msg) = self.store.find_message(&msg_id) {
@@ -1892,16 +1941,17 @@ impl ZaloSession {
                         }));
                         self.broadcast_event(json!({ "type": "threads" }));
                     } else if !msg_id.is_empty() {
-                        for m in self
-                            .store
-                            .apply_seen(ThreadKind::User, &tid, &msg_id, std::slice::from_ref(&tid))
-                        {
-                            self.broadcast_message_updated(&m);
-                        }
+                        changed.extend(self.store.apply_seen(
+                            ThreadKind::User,
+                            &tid,
+                            &msg_id,
+                            std::slice::from_ref(&tid),
+                        ));
                     }
                 }
             }
         }
+        self.broadcast_messages_updated(changed);
     }
 
     async fn load_contacts(&self, client: Arc<dyn ZaloApi>, generation: u64) {
@@ -2472,22 +2522,25 @@ impl ZaloSession {
             .cloned()
             .unwrap_or_default();
         let had_msgs = !arr.is_empty();
-        for item in arr {
-            let thread_id = item
-                .get("threadId")
-                .map(val_to_string)
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| group_id.to_string());
-            let is_self = item.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false);
-            let data = item.get("data").cloned().unwrap_or(item);
-            let raw = RawWsMessage {
-                thread_type: ThreadType::Group,
-                thread_id,
-                is_self,
-                data,
-            };
-            self.ingest_raw(raw, true, generation);
-        }
+        let raws: Vec<RawWsMessage> = arr
+            .into_iter()
+            .map(|item| {
+                let thread_id = item
+                    .get("threadId")
+                    .map(val_to_string)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| group_id.to_string());
+                let is_self = item.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false);
+                let data = item.get("data").cloned().unwrap_or(item);
+                RawWsMessage {
+                    thread_type: ThreadType::Group,
+                    thread_id,
+                    is_self,
+                    data,
+                }
+            })
+            .collect();
+        self.ingest_batch(raws, true, generation, |_| {});
         if had_msgs {
             self.broadcast_event(json!({ "type": "threads" }));
         }
@@ -4415,6 +4468,37 @@ impl ZaloSession {
             "type": "message_updated",
             "message": self.store.to_public(msg),
         }));
+    }
+
+    /// Messages changed together (receipts, reactions): one stays a `message_updated` event, more
+    /// go out as `{"type":"messages_updated","messages":[...]}` (up to [`MAX_MESSAGE_BATCH`] each),
+    /// in order, each message once with its latest state.
+    fn broadcast_messages_updated(&self, changed: Vec<StoredMessage>) {
+        let mut latest: Vec<StoredMessage> = Vec::with_capacity(changed.len());
+        let mut index: HashMap<String, usize> = HashMap::new();
+        for m in changed {
+            match index.get(&m.id) {
+                Some(&i) => latest[i] = m,
+                None => {
+                    index.insert(m.id.clone(), latest.len());
+                    latest.push(m);
+                }
+            }
+        }
+        if let [only] = latest.as_slice() {
+            self.broadcast_message_updated(only);
+            return;
+        }
+        for chunk in latest.chunks(MAX_MESSAGE_BATCH) {
+            let messages: Vec<Value> = chunk
+                .iter()
+                .map(|m| serde_json::to_value(self.store.to_public(m)).unwrap_or(Value::Null))
+                .collect();
+            self.broadcast_event(json!({
+                "type": "messages_updated",
+                "messages": messages,
+            }));
+        }
     }
 
     fn read_credentials(&self) -> Option<Credentials> {

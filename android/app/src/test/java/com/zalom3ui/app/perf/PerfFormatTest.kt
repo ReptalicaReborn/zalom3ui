@@ -110,4 +110,14 @@ class PerfFormatTest {
         assertTrue(lines[3].startsWith("fields: fps frame=avg/max"))
         assertFalse(text.endsWith("\n"))
     }
+
+    @Test
+    fun evBurstLineNamesTheTopTypes() {
+        val types = listOf("message_updated" to 120, "poll" to 4, "a" to 1, "b" to 1, "c" to 1, "d" to 1, "e" to 1)
+        assertEquals(
+            "EVBURST 129 in 2.0s: message_updated=120 poll=4 a=1 b=1 c=1 other=2 screen=chat",
+            PerfFormat.evBurstLine(129, 2_040.0, types, "chat"),
+        )
+        assertEquals("EVBURST 40 in 1.9s screen=-", PerfFormat.evBurstLine(40, 1_900.0, emptyList(), ""))
+    }
 }

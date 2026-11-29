@@ -275,4 +275,35 @@ class PerfMathTest {
         assertEquals(0, LogTrim.firstLineStart("one line\n".toByteArray()))
         assertEquals(0, LogTrim.firstLineStart(ByteArray(0)))
     }
+
+    @Test
+    fun eventTypeReadsTheTopLevelTypeNotANestedOne() {
+        // Keys are sorted, so a batch's inner events come before its own "type".
+        assertEquals("messages", eventType("""{"events":[{"message":{},"type":"message"}],"type":"messages"}"""))
+        assertEquals("message_updated", eventType("""{"message":{"id":"1","msgType":"webchat"},"type":"message_updated"}"""))
+        assertEquals("typing", eventType("""{"threadId":"1","type":"typing","uid":"2"}"""))
+        assertEquals("?", eventType("""{"status":{}}"""))
+        assertEquals("?", eventType("""{"type":"""))
+    }
+
+    @Test
+    fun typeTallyCountsAndDrainsMostFirst() {
+        val tally = TypeTally()
+        repeat(3) { tally.add("message_updated") }
+        tally.add("poll")
+        tally.add("typing")
+        assertEquals(listOf("message_updated" to 3, "poll" to 1, "typing" to 1), tally.drain())
+        assertTrue(tally.drain().isEmpty())
+    }
+
+    @Test
+    fun theMeterCountsTypesOnlyWhenAsked() {
+        val meter = CoreMeter()
+        meter.eventReceived("""{"type":"poll","pollId":1}""")
+        assertTrue(meter.drainTypes().isEmpty())
+        meter.countTypes = true
+        meter.eventReceived("""{"pollId":1,"type":"poll"}""")
+        assertEquals(listOf("poll" to 1), meter.drainTypes())
+        assertEquals(2L, meter.drain().events)
+    }
 }

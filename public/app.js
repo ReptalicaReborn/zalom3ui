@@ -355,6 +355,11 @@ function connect() {
             if (event.status.state === "ready" && !wasLoggedIn) void loadThreads().catch(() => {});
         } else if (event.type === "message") {
             onIncoming(event.message, event.notify, event.threadName);
+        } else if (event.type === "messages") {
+            // Several messages that arrived together (a replay, a group's history), in order.
+            for (const e of event.events || []) {
+                if (e.type === "message") onIncoming(e.message, e.notify, e.threadName);
+            }
         } else if (event.type === "read") {
             const t = state.threads.find((t) => t.kind === event.threadKind && t.id === event.threadId);
             if (t && t.unread !== 0) {
@@ -363,6 +368,8 @@ function connect() {
             }
         } else if (event.type === "message_updated") {
             onUpdated(event.message);
+        } else if (event.type === "messages_updated") {
+            for (const m of event.messages || []) onUpdated(m);
         } else if (event.type === "message_deleted") {
             if (isCurrent(event.threadKind, event.threadId)) {
                 state.messages = state.messages.filter((m) => m.id !== event.id);

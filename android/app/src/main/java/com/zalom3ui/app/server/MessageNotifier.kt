@@ -128,6 +128,7 @@ class MessageNotifier(
     private fun onEvent(event: ServerEvent) {
         when (event) {
             is ServerEvent.Message -> if (event.notify) showUnlessOfficial(event.message, event.threadName)
+            is ServerEvent.Messages -> event.messages.forEach { if (it.notify) showUnlessOfficial(it.message, it.threadName) }
             is ServerEvent.Read -> cancel(event.thread)
             is ServerEvent.CallIncoming -> showCall(event.call)
             is ServerEvent.CallEnded -> endCall(event.callId)

@@ -194,11 +194,14 @@ internal class PerfSampler(
         // Only drawn frames are reported (unlike a Choreographer callback, which ticks on every vsync).
         if (runCatching { window.addOnFrameMetricsAvailableListener(listener, h) }.isSuccess) frameListener = listener
         PerfCounters.core.drain() // what piled up while nobody was reading
+        PerfCounters.core.drainTypes()
+        PerfCounters.core.countTypes = log
         h.post { begin() }
     }
 
     fun stop(logBackground: Boolean) {
         running = false
+        PerfCounters.core.countTypes = false
         val listener = frameListener
         frameListener = null
         if (listener != null) runCatching { window.removeOnFrameMetricsAvailableListener(listener) }
@@ -295,6 +298,10 @@ internal class PerfSampler(
             }
             if (gcPerSec >= GC_HEAVY_PER_SEC && gcLimiter.allow(SystemClock.elapsedRealtime())) {
                 PerfLog.write(app, PerfFormat.gcHeavyLine(gcPerSec, javaBytes))
+            }
+            val types = PerfCounters.core.drainTypes()
+            if (logCore.events >= EV_BURST_EVENTS) {
+                PerfLog.write(app, PerfFormat.evBurstLine(logCore.events, logWallMs, types, PerfMonitor.screen))
             }
             logStartTicks = ticks
             logWallMs = 0.0
@@ -426,5 +433,8 @@ internal class PerfSampler(
         const val LOWMEM_EVENT_GAP_MS = 30_000L
         const val GC_EVENT_GAP_MS = 10_000L
         const val GC_HEAVY_PER_SEC = 4f
+
+        /** A log line's window with this many events or more also gets an EVBURST line naming their types. */
+        const val EV_BURST_EVENTS = 40L
     }
 }

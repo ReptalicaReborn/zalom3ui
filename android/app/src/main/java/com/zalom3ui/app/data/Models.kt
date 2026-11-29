@@ -505,6 +505,8 @@ sealed interface ServerEvent {
     data class Status(val status: SessionStatus) : ServerEvent
     /** [notify]: the server thinks a phone should show it (not mine, not muted, not open, not old). */
     data class Message(val message: ChatMessage, val notify: Boolean = false, val threadName: String = "") : ServerEvent
+    /** Several [Message]s that arrived together (a replay after reconnecting, a group's history), in order. */
+    data class Messages(val messages: List<Message>) : ServerEvent
     /** The chat was read (here or in another client): its notification can go. */
     data class Read(val thread: ThreadRef) : ServerEvent
     data class CallIncoming(val call: IncomingCall) : ServerEvent
@@ -523,6 +525,8 @@ sealed interface ServerEvent {
     /** The other side turned its camera or microphone on or off during the call. */
     data class CallPeer(val callId: String, val cameraOn: Boolean, val muted: Boolean) : ServerEvent
     data class MessageUpdated(val message: ChatMessage) : ServerEvent
+    /** Several messages changed together (a receipt covering many, reactions), each once with its latest state. */
+    data class MessagesUpdated(val messages: List<ChatMessage>) : ServerEvent
     data class MessageDeleted(val thread: ThreadRef, val id: String) : ServerEvent
     data class Typing(val thread: ThreadRef, val uid: String, val name: String) : ServerEvent
     data object ThreadsChanged : ServerEvent

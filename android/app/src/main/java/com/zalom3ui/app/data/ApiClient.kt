@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -532,10 +533,11 @@ class ApiClient internal constructor(rawTransport: Transport) {
         val obj = json.parseToJsonElement(text).jsonObject
         return when (obj["type"]?.jsonPrimitive?.content) {
             "status" -> ServerEvent.Status(json.decodeFromJsonElement(SessionStatus.serializer(), obj.getValue("status")))
-            "message" -> ServerEvent.Message(
-                json.decodeFromJsonElement(ChatMessage.serializer(), obj.getValue("message")),
-                notify = obj["notify"]?.jsonPrimitive?.booleanOrNull == true,
-                threadName = obj.string("threadName"),
+            "message" -> messageEvent(obj)
+            "messages" -> ServerEvent.Messages(
+                (obj["events"] as? JsonArray).orEmpty().mapNotNull { e ->
+                    (e as? JsonObject)?.takeIf { it.string("type") == "message" }?.let { runCatching { messageEvent(it) }.getOrNull() }
+                },
             )
             "read" -> ServerEvent.Read(obj.threadRef())
             "call" -> {
@@ -561,6 +563,11 @@ class ApiClient internal constructor(rawTransport: Transport) {
             }
             "message_updated" ->
                 ServerEvent.MessageUpdated(json.decodeFromJsonElement(ChatMessage.serializer(), obj.getValue("message")))
+            "messages_updated" -> ServerEvent.MessagesUpdated(
+                (obj["messages"] as? JsonArray).orEmpty().mapNotNull { m ->
+                    runCatching { json.decodeFromJsonElement(ChatMessage.serializer(), m) }.getOrNull()
+                },
+            )
             "message_deleted" -> ServerEvent.MessageDeleted(obj.threadRef(), obj.string("id"))
             "typing" -> ServerEvent.Typing(obj.threadRef(), obj.string("uid"), obj.string("name"))
             "threads" -> ServerEvent.ThreadsChanged
@@ -583,6 +590,12 @@ class ApiClient internal constructor(rawTransport: Transport) {
             else -> null
         }
     }
+
+    private fun messageEvent(obj: JsonObject) = ServerEvent.Message(
+        json.decodeFromJsonElement(ChatMessage.serializer(), obj.getValue("message")),
+        notify = obj["notify"]?.jsonPrimitive?.booleanOrNull == true,
+        threadName = obj.string("threadName"),
+    )
 
     private suspend inline fun <reified T> get(
         vararg segments: String,
