@@ -77,6 +77,7 @@ The details (how a request travels, events, calls, storage, the connection lifec
 | Friends | Friend requests (accept, decline, sent), add a friend by phone number |
 | Groups | Create, add or remove members, rename, leave (optionally silently) |
 | Appearance | Light, dark or system theme, wallpaper colors (Android 12+), tinted chat background, per-chat colors |
+| Extras (all off at first) | *Settings → Extras*: keep recalled messages, read without sending "seen", don't send "typing…", double-tap to react ❤️, saved messages, keyword and mention alerts in muted chats, recent / favorite stickers and "My stickers" (sent as photos or GIFs), scheduled messages (sent while Zalỏ runs), call recording (with a consent notice and an optional beep), export a chat (.txt or .zip with photos), data saver for photos on mobile data |
 
 **Not supported:** group calls, mini apps, reminders, editing your profile.
 
