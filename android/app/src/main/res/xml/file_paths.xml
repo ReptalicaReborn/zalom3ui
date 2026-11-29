@@ -3,4 +3,6 @@
     <cache-path name="shared" path="shared/" />
     <cache-path name="camera" path="camera/" />
     <cache-path name="voice" path="voice/" />
+    <!-- My stickers: pictures kept for re-sending, read by the normal send path. -->
+    <files-path name="mystickers" path="mystickers/" />
 </paths>

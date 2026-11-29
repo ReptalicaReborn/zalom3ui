@@ -114,6 +114,7 @@ fun EmojiStickerDrawer(
     onSearchStickers: (String) -> Unit,
     onSendSticker: (StickerInfo) -> Unit,
     modifier: Modifier = Modifier,
+    onSendFile: (android.net.Uri) -> Unit = {},
 ) {
     var showStickers by rememberSaveable { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = modifier) {
@@ -166,6 +167,7 @@ fun EmojiStickerDrawer(
                     search = stickers,
                     onSearch = onSearchStickers,
                     onPick = onSendSticker,
+                    onSendFile = onSendFile,
                     modifier = Modifier.fillMaxWidth().weight(1f),
                 )
             } else {

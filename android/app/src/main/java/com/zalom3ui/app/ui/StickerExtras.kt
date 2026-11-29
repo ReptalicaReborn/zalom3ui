@@ -78,10 +78,10 @@ class StickerExtrasStore private constructor(private val prefs: SharedPreference
 }
 
 /** Settings → Extras → Stickers rows. */
-fun stickerExtrasItems(): List<@Composable () -> Unit> = listOf(
+fun stickerExtrasItems(): List<@Composable () -> Unit> = listOf<@Composable () -> Unit>(
     { StickerSwitchRow() },
     { ClearRecentStickersRow() },
-)
+) + myStickerExtrasItems()
 
 @Composable
 private fun StickerSwitchRow() {
@@ -112,12 +112,18 @@ private fun ClearRecentStickersRow() {
     )
 }
 
-/** Rows of favorite and recent stickers above the search results. Draws nothing while the feature is off or both are empty. */
+/** My stickers, favorites and recent stickers above the search results. Draws nothing for a part that is off or empty. */
 @Composable
-fun StickerShelves(store: StickerExtrasStore, onPick: (StickerInfo) -> Unit) {
-    if (!store.enabled) return
+fun StickerShelves(
+    store: StickerExtrasStore,
+    mine: MyStickerStore,
+    onPick: (StickerInfo) -> Unit,
+    onSendFile: (android.net.Uri) -> Unit,
+) {
     val book = store.book
     Column {
+        if (mine.enabled) MyStickerShelf(mine, onSendFile)
+        if (!store.enabled) return@Column
         if (book.favorites.isNotEmpty()) StickerShelf("Favorites", book.favorites, store, onPick)
         if (book.recent.isNotEmpty()) StickerShelf("Recent", book.recent, store, onPick)
     }

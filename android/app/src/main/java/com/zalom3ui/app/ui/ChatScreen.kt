@@ -685,6 +685,7 @@ private fun ChatScreenContent(
                     onPickSticker = { showStickers = true },
                     onSearchStickers = actions.onSearchStickers,
                     onSendSticker = actions.onSendSticker,
+                    onSendFiles = actions.onSendFiles,
                     onSendVoice = actions.onSendVoice,
                     replyTo = replyTo,
                     onCancelReply = { replyTo = null },
@@ -921,6 +922,10 @@ private fun ChatScreenContent(
                 actions.onSendSticker(it)
             },
             onDismiss = { showStickers = false },
+            onSendFile = {
+                showStickers = false
+                actions.onSendFiles(listOf(it))
+            },
         )
     }
 }
@@ -2822,6 +2827,12 @@ private fun FocusedMessageOverlay(
                             onDismiss()
                         }
                     }
+                    // Optional "My stickers" (Settings → Extras → Stickers): keep a received picture for re-sending.
+                    val savable = msg.attachment?.takeIf { it.kind == "photo" || it.kind == "gif" }?.let { it.remoteHref ?: it.remoteThumb }
+                    if (savable != null && MyStickerStore.get(LocalContext.current).enabled) {
+                        val saveAsSticker = rememberSaveAsSticker(savable, onDismiss)
+                        ToolbarActionItem("Save as sticker", Icons.Outlined.StarBorder) { saveAsSticker() }
+                    }
                     if (isGroup && msg.text.isNotBlank()) {
                         ToolbarActionItem("Pin note", Icons.Outlined.PushPin) { onAction(MessageAction.PIN_NOTE) }
                     }
@@ -2911,6 +2922,7 @@ private fun Composer(
     onPickSticker: () -> Unit,
     onSearchStickers: (String) -> Unit,
     onSendSticker: (StickerInfo) -> Unit,
+    onSendFiles: (List<Uri>) -> Unit,
     onSendVoice: (File) -> Unit,
     replyTo: ChatMessage?,
     onCancelReply: () -> Unit,
@@ -3387,6 +3399,7 @@ private fun Composer(
                 onSendSticker = { sticker ->
                     onSendSticker(sticker)
                 },
+                onSendFile = { onSendFiles(listOf(it)) },
             )
         }
     }
