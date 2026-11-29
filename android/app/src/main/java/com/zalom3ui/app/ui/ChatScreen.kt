@@ -629,7 +629,7 @@ private fun ChatScreenContent(
                                 Avatar(chat.name, thread?.avatar.orEmpty(), key = chat.ref.key, isGroup = isGroup, size = 36.dp)
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(chat.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                                    Text(displayChatName(chat.name, isGroup, LocalScreenPrivacy.current.hideNames), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                                     val subtitle = when {
                                         typing != null -> if (isGroup && typing.name.isNotBlank()) "${typing.name} is typing…" else "typing…"
                                         chat.lastOnline != null -> formatPresence(chat.lastOnline)
@@ -2346,6 +2346,17 @@ private fun Bubble(
     val meta = content.copy(alpha = 0.75f)
     val attachment = msg.attachment?.takeIf { !msg.recalled && it.isShown() }
     val isFramelessMedia = attachment != null && attachment.hasRenderableMedia()
+    val privacy = LocalScreenPrivacy.current
+    val hideNames = privacy.hideNames
+    // "Hide messages": tapping a blurred bubble shows it for a few seconds (long press stays the message menu).
+    var peek by remember { mutableStateOf(false) }
+    LaunchedEffect(peek) {
+        if (peek) {
+            delay(PEEK_MILLIS)
+            peek = false
+        }
+    }
+    val obscured = privacy.hideMessages && !peek
 
     val footer: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2368,6 +2379,8 @@ private fun Bubble(
         shadowElevation = shadowElevation,
         modifier = Modifier.clip(shape).combinedClickable(onClick = onClick, onLongClick = onLongPress, onDoubleClick = onDoubleClick),
     ) {
+        Box {
+        Box(Modifier.obscured(obscured, container)) {
         if (isFramelessMedia && attachment != null) {
             val caption = attachment.caption()
             val showHeader = (isGroup && !self && firstOfRun && msg.fromName.isNotBlank()) || msg.quote != null
@@ -2375,7 +2388,7 @@ private fun Bubble(
                 if (showHeader) {
                     Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp)) {
                         if (isGroup && !self && firstOfRun && msg.fromName.isNotBlank()) {
-                            Text(
+                            if (!hideNames) Text(
                                 msg.fromName,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
@@ -2421,7 +2434,7 @@ private fun Bubble(
             }
         } else {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                if (isGroup && !self && firstOfRun && msg.fromName.isNotBlank()) {
+                if (isGroup && !self && firstOfRun && msg.fromName.isNotBlank() && !hideNames) {
                     Text(
                         msg.fromName,
                         style = MaterialTheme.typography.labelLarge,
@@ -2484,6 +2497,18 @@ private fun Bubble(
                 }
             }
         }
+        }
+        // Takes the touches while hidden so links, video and images inside can't be used blind.
+        if (obscured) {
+            Box(
+                Modifier.matchParentSize().combinedClickable(
+                    onClick = { onClick(); peek = true },
+                    onLongClick = onLongPress,
+                    onDoubleClick = onDoubleClick,
+                ),
+            )
+        }
+        }
     }
 }
 
@@ -2502,7 +2527,7 @@ private fun StickerBubble(
         horizontalAlignment = if (msg.isSelf) Alignment.End else Alignment.Start,
         modifier = Modifier.clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = onClick, onLongClick = onLongPress, onDoubleClick = onDoubleClick),
     ) {
-        if (isGroup && !msg.isSelf && firstOfRun && msg.fromName.isNotBlank()) {
+        if (isGroup && !msg.isSelf && firstOfRun && msg.fromName.isNotBlank() && !LocalScreenPrivacy.current.hideNames) {
             Text(
                 msg.fromName,
                 style = MaterialTheme.typography.labelLarge,
@@ -2511,7 +2536,17 @@ private fun StickerBubble(
                 modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
             )
         }
-        StickerImage(msg.attachment?.thumb)
+        var peek by remember { mutableStateOf(false) }
+        LaunchedEffect(peek) {
+            if (peek) {
+                delay(PEEK_MILLIS)
+                peek = false
+            }
+        }
+        val obscured = LocalScreenPrivacy.current.hideMessages && !peek
+        Box(Modifier.obscured(obscured, MaterialTheme.colorScheme.surfaceContainerHigh).then(if (obscured) Modifier.clickable { peek = true } else Modifier)) {
+            StickerImage(msg.attachment?.thumb)
+        }
         Text(
             formatClock(msg.ts),
             style = MaterialTheme.typography.labelSmall,

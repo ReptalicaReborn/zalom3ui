@@ -119,6 +119,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -903,6 +904,7 @@ private fun ConversationRow(
     val unread = thread.unread > 0
     val last = thread.lastMessage
     val rowBackground = if (selected) colors.surfaceContainerHighest else colors.background
+    val privacy = LocalScreenPrivacy.current
 
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -1077,7 +1079,7 @@ private fun ConversationRow(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                thread.name,
+                                displayChatName(thread.name, thread.kind == "group", privacy.hideNames),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = if (unread) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
@@ -1124,7 +1126,7 @@ private fun ConversationRow(
                         val mentioned = last?.mentionsMe == true && unread
                         val draftSnippet = formatDraftSnippet(draft)
                         val showDraft = typing == null && draftSnippet != null
-                        val thumb = if (typing == null && !showDraft && last?.recalled != true) {
+                        val thumb = if (!privacy.hideLatest && typing == null && !showDraft && last?.recalled != true) {
                             last?.attachment?.thumb?.takeIf { it.isNotBlank() }
                         } else {
                             null
@@ -1143,7 +1145,16 @@ private fun ConversationRow(
                             )
                             Spacer(Modifier.width(6.dp))
                         }
-                        if (showDraft) {
+                        if (privacy.hideLatest) {
+                            // Draft, typing line and preview all give away what is going on in the chat.
+                            Text(
+                                text = HIDDEN_PREVIEW,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else if (showDraft) {
                             val draftAnnotated = remember(draftSnippet, colors.primary, colors.onSurfaceVariant) {
                                 buildAnnotatedString {
                                     withStyle(SpanStyle(color = colors.primary, fontWeight = FontWeight.SemiBold)) {
@@ -1241,7 +1252,9 @@ private fun MessageSearchHitRow(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val displayName = hit.threadName.ifBlank { hit.message.fromName.ifBlank { hit.threadId } }
+    val privacy = LocalScreenPrivacy.current
+    val shownName = hit.threadName.ifBlank { hit.message.fromName.ifBlank { hit.threadId } }
+    val displayName = displayChatName(shownName, hit.threadKind == "group", privacy.hideNames)
     val rawSnippet = remember(hit.message.text, hit.message.attachment?.title) {
         hit.message.text
             .ifBlank { hit.message.attachment?.title.orEmpty() }
@@ -1303,7 +1316,7 @@ private fun MessageSearchHitRow(
             }
             Spacer(Modifier.height(2.dp))
             Text(
-                text = annotatedSnippet,
+                text = if (privacy.hideLatest) AnnotatedString(HIDDEN_PREVIEW) else annotatedSnippet,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
                 maxLines = 1,
@@ -1342,7 +1355,7 @@ private fun ThreadActionsSheet(
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = thread.name,
+                        text = displayChatName(thread.name, thread.kind == "group", LocalScreenPrivacy.current.hideNames),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,

@@ -36,8 +36,21 @@ import kotlinx.coroutines.launch
 fun privacyExtrasItems(): List<@Composable () -> Unit> = listOf(
     { PrivacyRow(Icons.AutoMirrored.Outlined.Undo, "Keep recalled messages", "When someone unsends a message, you can still read it. They won't know.", { it.keepRecalled }) { c, v -> c.setPrefs(keepRecalled = v) } },
     { PrivacyRow(Icons.Outlined.DoneAll, "Read without sending “seen”", "Open chats without telling people you read them", { !it.readReceipts }) { c, v -> c.setPrefs(readReceipts = !v) } },
+    { DeliveredRow() },
     { PrivacyRow(Icons.Outlined.Edit, "Don't send “typing…”", "People won't see when you are writing", { !it.sendTyping }) { c, v -> c.setPrefs(sendTyping = !v) } },
 )
+
+/** Zalỏ never sends "delivered" receipts (the core only parses incoming ones), so this is shown on and can't change. */
+@Composable
+private fun DeliveredRow() {
+    ListItem(
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        leadingContent = { Icon(Icons.Outlined.DoneAll, null) },
+        headlineContent = { Text("Hide “delivered”") },
+        supportingContent = { Text("Zalỏ never sends it. The official Zalo app, if signed in on this phone, may.") },
+        trailingContent = { Switch(checked = true, onCheckedChange = null, enabled = false) },
+    )
+}
 
 /** The last values the core reported, for showing the switches before it answers. */
 private class PrivacyCache(context: Context) {
