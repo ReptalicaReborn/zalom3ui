@@ -5042,6 +5042,8 @@ mod tests {
             status: None,
             seen_count: None,
             otp: None,
+            recalled_text: None,
+            recalled_attachment: None,
         };
         // Not muted: it notifies, so there is nothing to flag.
         assert!(!session.muted_only_at(&msg, false, now));
