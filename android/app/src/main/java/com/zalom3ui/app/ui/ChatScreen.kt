@@ -86,6 +86,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -2831,7 +2832,7 @@ private fun FocusedMessageOverlay(
                     val savable = msg.attachment?.takeIf { it.kind == "photo" || it.kind == "gif" }?.let { it.remoteHref ?: it.remoteThumb }
                     if (savable != null && MyStickerStore.get(LocalContext.current).enabled) {
                         val saveAsSticker = rememberSaveAsSticker(savable, onDismiss)
-                        ToolbarActionItem("Save as sticker", Icons.Outlined.StarBorder) { saveAsSticker() }
+                        ToolbarActionItem("Save as sticker", Icons.Outlined.AddPhotoAlternate) { saveAsSticker() }
                     }
                     if (isGroup && msg.text.isNotBlank()) {
                         ToolbarActionItem("Pin note", Icons.Outlined.PushPin) { onAction(MessageAction.PIN_NOTE) }
