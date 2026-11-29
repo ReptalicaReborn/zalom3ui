@@ -85,6 +85,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -115,6 +116,7 @@ import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Add
@@ -2773,6 +2775,17 @@ private fun FocusedMessageOverlay(
                         ToolbarActionItem("Copy", Icons.Outlined.ContentCopy) { onAction(MessageAction.COPY) }
                     }
                     ToolbarActionItem("Forward", Icons.AutoMirrored.Outlined.Forward) { onAction(MessageAction.FORWARD) }
+                    // Stars the sticker for the optional favorites row (Settings → Extras → Stickers).
+                    val stickerExtras = StickerExtrasStore.get(LocalContext.current)
+                    val ref = msg.attachment?.sticker
+                    val stickerUrl = msg.attachment?.remoteThumb
+                    if (stickerExtras.enabled && msg.attachment?.kind == "sticker" && ref != null && stickerUrl != null) {
+                        val starred = stickerExtras.book.isFavorite(ref.id)
+                        ToolbarActionItem(if (starred) "Unfavorite" else "Favorite", if (starred) Icons.Filled.Star else Icons.Outlined.StarBorder) {
+                            stickerExtras.toggleFavorite(StickerInfo(ref.id, ref.catId, ref.type, stickerUrl))
+                            onDismiss()
+                        }
+                    }
                     if (isGroup && msg.text.isNotBlank()) {
                         ToolbarActionItem("Pin note", Icons.Outlined.PushPin) { onAction(MessageAction.PIN_NOTE) }
                     }
