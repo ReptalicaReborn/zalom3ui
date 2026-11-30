@@ -1,12 +1,8 @@
 package com.zalom3ui.app.backup
 
-import android.app.AlarmManager
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Process
-import android.os.SystemClock
 import android.provider.DocumentsContract
 import com.zalom3ui.app.data.ApiClient
 import com.zalom3ui.app.data.SettingsStore
@@ -165,20 +161,21 @@ object BackupJobs {
                 ZaloCore.release()
                 throw e
             }
-            relaunch(app)
+            relaunch(context)
         }
     }
 
-    /** Starts the app again in a moment and ends this process, so settings and the core load from the restored files. */
-    private fun relaunch(app: Context) {
-        val intent = app.packageManager.getLaunchIntentForPackage(app.packageName)?.apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+    /**
+     * Starts the app again and ends this process, so settings and the core load from the restored files. The restore
+     * runs while Zalỏ is on screen, so the new task is started from the foreground (an alarm that opens an activity
+     * from the background is blocked on Android 10 and later); Android then starts a fresh process for it.
+     */
+    private fun relaunch(context: Context) {
+        val component = context.packageManager.getLaunchIntentForPackage(context.packageName)?.component
+        // The data is already swapped: end the process even if the restart can't be started (the user opens Zalỏ again).
+        if (component != null) {
+            runCatching { context.startActivity(Intent.makeRestartActivityTask(component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         }
-        if (intent != null) {
-            val pending = PendingIntent.getActivity(app, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_CANCEL_CURRENT)
-            val alarms = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            alarms.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 400, pending)
-        }
-        Process.killProcess(Process.myPid())
+        Runtime.getRuntime().exit(0)
     }
 }
