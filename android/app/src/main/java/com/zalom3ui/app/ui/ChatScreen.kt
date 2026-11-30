@@ -99,6 +99,7 @@ import androidx.compose.material.icons.outlined.ContactPage
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.AddAlert
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -295,7 +296,7 @@ class ChatActions(
 /** Photos and videos picked at once from the system photo picker. */
 private const val MAX_PICKED_MEDIA = 20
 
-private enum class MessageAction { REPLY, COPY, FORWARD, PIN_NOTE, SELECT, RECALL, DELETE, SAVE, TRANSLATE }
+private enum class MessageAction { REPLY, COPY, FORWARD, PIN_NOTE, SELECT, RECALL, DELETE, SAVE, TRANSLATE, REMIND }
 
 /** Messages from the same person this close together are drawn as one group of bubbles. */
 private const val GROUP_GAP_MS = 5 * 60_000L
@@ -547,6 +548,7 @@ private fun ChatScreenContent(
     val savedEnabled by MessageExtras.savedEnabled.collectAsState()
     val savedMessages by MessageExtras.saved.collectAsState()
 
+    var remindFor by remember(chat.ref) { mutableStateOf<ChatMessage?>(null) }
     val onAction: (ChatMessage, MessageAction) -> Unit = { msg, action ->
         menuFor = null
         when (action) {
@@ -564,6 +566,7 @@ private fun ChatScreenContent(
             }
             MessageAction.FORWARD -> actions.onForward(msg)
             MessageAction.TRANSLATE -> MessageTranslation.translateNow(msg)
+            MessageAction.REMIND -> remindFor = msg
             MessageAction.PIN_NOTE -> {
                 val noteTitle = msg.text.trim()
                 if (isGroup && noteTitle.isNotEmpty()) {
@@ -662,6 +665,7 @@ private fun ChatScreenContent(
                                     Icon(Icons.Outlined.Videocam, contentDescription = "Video call")
                                 }
                             }
+                            ChatNoteButton(chat.ref)
                             IconButton(onClick = {
                                 if (searching) closeSearch() else searching = true
                             }) {
@@ -812,6 +816,7 @@ private fun ChatScreenContent(
         }
         // Asks before a translation language model is downloaded (Settings → Extras → Translation).
         TranslationDownloadPrompt()
+        remindFor?.let { RemindMeDialog(chat.ref, chat.name, it) { remindFor = null } }
     }
 
     reactionsFor?.let { msgId ->
@@ -2956,6 +2961,10 @@ private fun FocusedMessageOverlay(
                     if (savable != null && MyStickerStore.get(LocalContext.current).enabled) {
                         val saveAsSticker = rememberSaveAsSticker(savable, onDismiss)
                         ToolbarActionItem("Save as sticker", Icons.Outlined.AddPhotoAlternate) { saveAsSticker() }
+                    }
+                    // Optional (Settings → Extras → Notes & reminders).
+                    if (remindersEnabled()) {
+                        ToolbarActionItem("Remind me", Icons.Outlined.AddAlert) { onAction(MessageAction.REMIND) }
                     }
                     if (canSave) {
                         ToolbarActionItem(if (isSaved) "Unsave" else "Save", if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder) { onAction(MessageAction.SAVE) }

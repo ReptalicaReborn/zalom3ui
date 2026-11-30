@@ -83,11 +83,17 @@
             android:name=".server.CallActionReceiver"
             android:exported="false" />
 
+        <!-- Message reminders (Settings → Extras): the alarm and "Snooze 1 hour"; next to the notifier. -->
+        <receiver
+            android:name=".server.ReminderReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".server.BootReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
 

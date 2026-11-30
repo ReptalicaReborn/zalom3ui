@@ -352,8 +352,14 @@ fun ThreadListScreen(
         visibleChats.partition { it.pinned }
     }
     val folded = foldForSearch(query.trim())
-    val matches = remember(threads, folded) {
-        if (folded.isEmpty()) emptyList() else threads.filter { foldForSearch(it.name).contains(folded) }
+    // Private chat notes (Settings → Extras) are searched too.
+    ChatNotes.init(LocalContext.current)
+    val notesOn by ChatNotes.enabled.collectAsState()
+    val chatNotes by ChatNotes.notes.collectAsState()
+    val matches = remember(threads, folded, notesOn, chatNotes) {
+        if (folded.isEmpty()) emptyList() else threads.filter {
+            foldForSearch(it.name).contains(folded) || (notesOn && ChatNotesLogic.matches(chatNotes[it.ref.key], folded))
+        }
     }
 
     val onRowAction: (ThreadSummary, RowAction) -> Unit = { thread, action ->

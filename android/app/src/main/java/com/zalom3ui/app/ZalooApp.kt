@@ -31,6 +31,9 @@ class ZalooApp : Application(), ImageLoaderFactory {
         // Scheduled messages (Settings → Extras): loads the queue; the ticker only runs while the switch is on.
         ScheduledMessages.init(this)
         QuickReplies.init(this)
+        // Notes and reminders (Settings → Extras): load them, and set the reminder alarm again in case the system dropped it.
+        com.zalom3ui.app.ui.ChatNotes.init(this)
+        com.zalom3ui.app.server.Reminders.rescheduleAll(this)
         // Performance monitor: only listens for the system's memory warnings here (written to perf.log if that is on).
         PerfMonitor.attach(this, logEnabled = SettingsStore(this).perfLog)
         // Calls get the real microphone/speaker/Opus engine (CallService asks the factory when a call connects).
