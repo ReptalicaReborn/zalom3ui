@@ -117,7 +117,7 @@ class WidgetLogicTest {
     }
 
     @Test fun emptyTexts() {
-        assertEquals("Open Zalỏ to sign in", WidgetLogic.emptyText(null, WidgetOptions()))
+        assertEquals("Open Zalỏ to load your chats", WidgetLogic.emptyText(null, WidgetOptions()))
         assertEquals("No chats yet", WidgetLogic.emptyText(WidgetSnapshot(), WidgetOptions()))
         assertEquals("No unread chats", WidgetLogic.emptyText(WidgetSnapshot(listOf(WidgetChat("user", "a", "A"))), WidgetOptions(unreadOnly = true)))
     }

@@ -141,7 +141,8 @@ object WidgetLogic {
 
     /** Shown when there is nothing to list; no file at all means the app was never opened or is signed out. */
     fun emptyText(snapshot: WidgetSnapshot?, options: WidgetOptions): String = when {
-        snapshot == null -> "Open Zalỏ to sign in"
+        // Not written yet: signed out, or the app has not run since the widget was added.
+        snapshot == null -> "Open Zalỏ to load your chats"
         snapshot.chats.isEmpty() -> "No chats yet"
         options.unreadOnly -> "No unread chats"
         else -> "No chats yet"

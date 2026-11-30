@@ -29,6 +29,9 @@ object WidgetSync {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fileLock = Any()
     private val latest = AtomicReference<Pair<List<ThreadSummary>, Set<String>>?>(null)
+
+    /** The app's chat list as last seen, kept (in memory only) even with no widget, for a widget added later. */
+    private val lastKnown = AtomicReference<Pair<List<ThreadSummary>, Set<String>>?>(null)
     private var pending: Job? = null
     private var lastWriteMs: Long? = null
 
@@ -72,9 +75,21 @@ object WidgetSync {
     /** The chat list changed in the app: write it out (at most once per 2 s; the latest list always wins). */
     fun submit(context: Context, threads: List<ThreadSummary>, hiddenKeys: Set<String>) {
         val app = context.applicationContext
+        val list = threads to hiddenKeys
+        lastKnown.set(list)
         if (!hasWidgets(app)) return
-        latest.set(threads to hiddenKeys)
+        latest.set(list)
         schedule(app)
+    }
+
+    /**
+     * A widget was placed (or asks for an update). The chat list only reaches [submit] when it changes, so a widget
+     * added while Zalỏ is already open would otherwise wait for the next message: write what the app last showed.
+     */
+    fun onWidgetsAdded(context: Context) {
+        val known = lastKnown.get() ?: return
+        latest.set(known)
+        schedule(context.applicationContext)
     }
 
     private fun schedule(app: Context) {
@@ -110,10 +125,11 @@ object WidgetSync {
         }
     }
 
-    /** Signing out: forget the chats so the widget goes back to "Open Zalỏ to sign in". */
+    /** Signing out: forget the chats so the widget goes back to "Open Zalỏ to load your chats". */
     fun clear(context: Context) {
         val app = context.applicationContext
         latest.set(null)
+        lastKnown.set(null)
         synchronized(fileLock) { runCatching { File(app.filesDir, FILE).delete() } }
         refreshViews(app)
     }
