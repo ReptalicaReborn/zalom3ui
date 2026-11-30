@@ -89,6 +89,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -693,6 +694,7 @@ private fun ChatScreenContent(
                     initialDraft = initialDraft,
                     onDraftChange = actions.onDraftChange,
                     isGroup = isGroup,
+                    chatName = chat.name,
                     members = chat.members,
                     sending = chat.sending,
                     uploading = chat.uploading,
@@ -3034,6 +3036,7 @@ private fun Composer(
     initialDraft: String,
     onDraftChange: (String) -> Unit,
     isGroup: Boolean,
+    chatName: String,
     members: List<GroupMember>?,
     sending: Boolean,
     uploading: Int,
@@ -3129,6 +3132,17 @@ private fun Composer(
         if (q == null) emptyList() else members.orEmpty().filter { foldForSearch(it.name).contains(q) }.take(6)
     }
 
+    // Quick replies (Settings → Extras): "/query" at the cursor opens a list of saved answers.
+    QuickReplies.init(context)
+    val quickEnabled by QuickReplies.enabled.collectAsStateWithLifecycle()
+    val quickReplies by QuickReplies.replies.collectAsStateWithLifecycle()
+    val ownName = LocalOwnName.current
+    val slash = remember(value, quickEnabled) {
+        if (quickEnabled && value.selection.collapsed) QuickReplyLogic.slashTokenAt(value.text, value.selection.start) else null
+    }
+    val slashMatches = remember(slash, quickReplies) { slash?.let { QuickReplyLogic.filter(quickReplies, it.second) }.orEmpty() }
+    var showQuickList by remember { mutableStateOf(false) }
+
     fun updateValue(newValue: TextFieldValue) {
         if (newValue.text != value.text) {
             onDraftChange(newValue.text)
@@ -3147,6 +3161,15 @@ private fun Composer(
         val tag = "@${member.name} "
         updateValue(TextFieldValue(value.text.replaceRange(start, end, tag), TextRange(start + tag.length)))
         mentioned += member
+    }
+
+    // Replaces the typed "/query" (or the selection, from the button) with the expanded text; still editable.
+    fun insertQuickReply(reply: QuickReply) {
+        val text = expandQuickReply(context, reply, chatName, ownName)
+        val start = slash?.first ?: value.selection.min
+        val end = if (slash != null) value.selection.start else value.selection.max
+        updateValue(TextFieldValue(value.text.replaceRange(start, end, text), TextRange(start + text.length)))
+        showQuickList = false
     }
 
     fun backspace() {
@@ -3253,6 +3276,8 @@ private fun Composer(
                 }
             }
         }
+        if (!isRecording && slashMatches.isNotEmpty()) QuickReplySuggestions(slashMatches, ::insertQuickReply)
+        if (showQuickList) QuickReplyPickerDialog(quickReplies, ::insertQuickReply) { showQuickList = false }
         val ultra = LocalUltraExpressive.current
         val buttonSize = if (ultra) 116.dp else 48.dp
         val showSendButton = value.text.isNotBlank() || sending || (isRecording && recordingLocked)
@@ -3365,6 +3390,11 @@ private fun Composer(
                                     }
                                 },
                             )
+                            if (quickEnabled) {
+                                IconButton(onClick = { showQuickList = true }) {
+                                    Icon(Icons.Outlined.Bolt, contentDescription = "Quick replies", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
                         }
                     }
                 }

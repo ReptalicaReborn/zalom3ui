@@ -20,6 +20,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -259,8 +260,10 @@ private fun AppNav(vm: AppViewModel) {
     }
     LaunchedEffect(polls) { vm.pollEvents.collect { polls.onChanged(it) } }
 
+    // Only the name is observed here, so the root does not recompose on every state change.
+    val ownName by remember(vm) { vm.state.map { it.status?.ownName } }.collectAsStateWithLifecycle(null)
     val reducedMotion = LocalReducedMotion.current
-    CompositionLocalProvider(LocalPolls provides polls, LocalUploadProgress provides vm.uploadProgress, LocalDataSaver provides rememberDataSaver(), LocalScreenPrivacy provides rememberScreenPrivacy()) {
+    CompositionLocalProvider(LocalPolls provides polls, LocalUploadProgress provides vm.uploadProgress, LocalDataSaver provides rememberDataSaver(), LocalScreenPrivacy provides rememberScreenPrivacy(), LocalOwnName provides ownName) {
     ProvideChatLabels(vm) {
     NavHost(
         navController = nav,
