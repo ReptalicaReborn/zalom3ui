@@ -260,7 +260,7 @@ private fun AppNav(vm: AppViewModel) {
     LaunchedEffect(polls) { vm.pollEvents.collect { polls.onChanged(it) } }
 
     val reducedMotion = LocalReducedMotion.current
-    CompositionLocalProvider(LocalPolls provides polls, LocalUploadProgress provides vm.uploadProgress, LocalDataSaver provides rememberDataSaver()) {
+    CompositionLocalProvider(LocalPolls provides polls, LocalUploadProgress provides vm.uploadProgress, LocalDataSaver provides rememberDataSaver(), LocalScreenPrivacy provides rememberScreenPrivacy()) {
     NavHost(
         navController = nav,
         startDestination = Routes.HOME,

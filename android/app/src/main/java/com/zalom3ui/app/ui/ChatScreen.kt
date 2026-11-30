@@ -122,6 +122,8 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Wallpaper
+import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
@@ -292,7 +294,7 @@ class ChatActions(
 /** Photos and videos picked at once from the system photo picker. */
 private const val MAX_PICKED_MEDIA = 20
 
-private enum class MessageAction { REPLY, COPY, FORWARD, PIN_NOTE, SELECT, RECALL, DELETE, SAVE }
+private enum class MessageAction { REPLY, COPY, FORWARD, PIN_NOTE, SELECT, RECALL, DELETE, SAVE, TRANSLATE }
 
 /** Messages from the same person this close together are drawn as one group of bubbles. */
 private const val GROUP_GAP_MS = 5 * 60_000L
@@ -405,6 +407,7 @@ private fun ChatScreenContent(
     var showDisappearingDialog by rememberSaveable { mutableStateOf(false) }
     var showShareContactSheet by rememberSaveable { mutableStateOf(false) }
     var showExportDialog by remember(chat.ref) { mutableStateOf(false) }
+    var showWallpaperDialog by remember(chat.ref) { mutableStateOf(false) }
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var previewMediaUris by remember(chat.ref) { mutableStateOf<List<Uri>>(emptyList()) }
     var selectedIds by remember(chat.ref) { mutableStateOf(emptySet<String>()) }
@@ -559,6 +562,7 @@ private fun ChatScreenContent(
                 }
             }
             MessageAction.FORWARD -> actions.onForward(msg)
+            MessageAction.TRANSLATE -> MessageTranslation.translateNow(msg)
             MessageAction.PIN_NOTE -> {
                 val noteTitle = msg.text.trim()
                 if (isGroup && noteTitle.isNotEmpty()) {
@@ -629,7 +633,7 @@ private fun ChatScreenContent(
                                 Avatar(chat.name, thread?.avatar.orEmpty(), key = chat.ref.key, isGroup = isGroup, size = 36.dp)
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(chat.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                                    Text(displayChatName(chat.name, isGroup, LocalScreenPrivacy.current.hideNames), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                                     val subtitle = when {
                                         typing != null -> if (isGroup && typing.name.isNotBlank()) "${typing.name} is typing…" else "typing…"
                                         chat.lastOnline != null -> formatPresence(chat.lastOnline)
@@ -677,6 +681,7 @@ private fun ChatScreenContent(
                                 onDisappearing = { showDisappearingDialog = true },
                                 onDelete = { dialog = "delete" },
                                 onExport = { showExportDialog = true },
+                                onWallpaper = { showWallpaperDialog = true },
                             )
                         },
                     )
@@ -744,6 +749,8 @@ private fun ChatScreenContent(
                     )
                 }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
+                    // Behind the list only; draws nothing unless a wallpaper is set.
+                    ChatWallpaperLayer(chat.ref.key)
                     MessageList(
                         chat = chat,
                         typing = typing,
@@ -801,6 +808,8 @@ private fun ChatScreenContent(
                 )
             }
         }
+        // Asks before a translation language model is downloaded (Settings → Extras → Translation).
+        TranslationDownloadPrompt()
     }
 
     reactionsFor?.let { msgId ->
@@ -873,6 +882,10 @@ private fun ChatScreenContent(
                 actions.onCreateGroupNote(noteText)
             },
         )
+    }
+
+    if (showWallpaperDialog) {
+        ChatWallpaperDialog(chatKey = chat.ref.key, onDismiss = { showWallpaperDialog = false })
     }
 
     if (showExportDialog) {
@@ -1117,6 +1130,7 @@ private fun ChatMenu(
     onDisappearing: () -> Unit,
     onDelete: () -> Unit,
     onExport: () -> Unit,
+    onWallpaper: () -> Unit,
 ) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
@@ -1172,6 +1186,10 @@ private fun ChatMenu(
                     open = false
                     onExport()
                 }
+            }
+            MenuEntry("Chat wallpaper", Icons.Outlined.Wallpaper) {
+                open = false
+                onWallpaper()
             }
             HorizontalDivider()
             MenuEntry("Delete conversation", Icons.Outlined.Delete, destructive = true) {
@@ -2346,6 +2364,17 @@ private fun Bubble(
     val meta = content.copy(alpha = 0.75f)
     val attachment = msg.attachment?.takeIf { !msg.recalled && it.isShown() }
     val isFramelessMedia = attachment != null && attachment.hasRenderableMedia()
+    val privacy = LocalScreenPrivacy.current
+    val hideNames = privacy.hideNames
+    // "Hide messages": tapping a blurred bubble shows it for a few seconds (long press stays the message menu).
+    var peek by remember { mutableStateOf(false) }
+    LaunchedEffect(peek) {
+        if (peek) {
+            delay(PEEK_MILLIS)
+            peek = false
+        }
+    }
+    val obscured = privacy.hideMessages && !peek
 
     val footer: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2368,6 +2397,8 @@ private fun Bubble(
         shadowElevation = shadowElevation,
         modifier = Modifier.clip(shape).combinedClickable(onClick = onClick, onLongClick = onLongPress, onDoubleClick = onDoubleClick),
     ) {
+        Box {
+        Box(Modifier.obscured(obscured, container)) {
         if (isFramelessMedia && attachment != null) {
             val caption = attachment.caption()
             val showHeader = (isGroup && !self && firstOfRun && msg.fromName.isNotBlank()) || msg.quote != null
@@ -2375,7 +2406,7 @@ private fun Bubble(
                 if (showHeader) {
                     Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp)) {
                         if (isGroup && !self && firstOfRun && msg.fromName.isNotBlank()) {
-                            Text(
+                            if (!hideNames) Text(
                                 msg.fromName,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
@@ -2421,7 +2452,7 @@ private fun Bubble(
             }
         } else {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                if (isGroup && !self && firstOfRun && msg.fromName.isNotBlank()) {
+                if (isGroup && !self && firstOfRun && msg.fromName.isNotBlank() && !hideNames) {
                     Text(
                         msg.fromName,
                         style = MaterialTheme.typography.labelLarge,
@@ -2474,6 +2505,7 @@ private fun Bubble(
                         color = content,
                         footer = footer,
                     )
+                    TranslatedBlock(msg, content)
                     if (!self) {
                         val otp = remember(msg.otp, msg.text) { msg.otp ?: extractOtpCode(msg.text) }
                         if (otp != null) {
@@ -2483,6 +2515,18 @@ private fun Bubble(
                     }
                 }
             }
+        }
+        }
+        // Takes the touches while hidden so links, video and images inside can't be used blind.
+        if (obscured) {
+            Box(
+                Modifier.matchParentSize().combinedClickable(
+                    onClick = { onClick(); peek = true },
+                    onLongClick = onLongPress,
+                    onDoubleClick = onDoubleClick,
+                ),
+            )
+        }
         }
     }
 }
@@ -2502,7 +2546,7 @@ private fun StickerBubble(
         horizontalAlignment = if (msg.isSelf) Alignment.End else Alignment.Start,
         modifier = Modifier.clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = onClick, onLongClick = onLongPress, onDoubleClick = onDoubleClick),
     ) {
-        if (isGroup && !msg.isSelf && firstOfRun && msg.fromName.isNotBlank()) {
+        if (isGroup && !msg.isSelf && firstOfRun && msg.fromName.isNotBlank() && !LocalScreenPrivacy.current.hideNames) {
             Text(
                 msg.fromName,
                 style = MaterialTheme.typography.labelLarge,
@@ -2511,7 +2555,17 @@ private fun StickerBubble(
                 modifier = Modifier.padding(start = 4.dp, bottom = 2.dp),
             )
         }
-        StickerImage(msg.attachment?.thumb)
+        var peek by remember { mutableStateOf(false) }
+        LaunchedEffect(peek) {
+            if (peek) {
+                delay(PEEK_MILLIS)
+                peek = false
+            }
+        }
+        val obscured = LocalScreenPrivacy.current.hideMessages && !peek
+        Box(Modifier.obscured(obscured, MaterialTheme.colorScheme.surfaceContainerHigh).then(if (obscured) Modifier.clickable { peek = true } else Modifier)) {
+            StickerImage(msg.attachment?.thumb)
+        }
         Text(
             formatClock(msg.ts),
             style = MaterialTheme.typography.labelSmall,
@@ -2873,6 +2927,12 @@ private fun FocusedMessageOverlay(
                         ToolbarActionItem("Copy", Icons.Outlined.ContentCopy) { onAction(MessageAction.COPY) }
                     }
                     ToolbarActionItem("Forward", Icons.AutoMirrored.Outlined.Forward) { onAction(MessageAction.FORWARD) }
+                    // Optional (Settings → Extras → Translation).
+                    MessageTranslation.init(LocalContext.current)
+                    val translateOn by MessageTranslation.enabled.collectAsState()
+                    if (translateOn && TranslationRules.canTranslateManually(msg.text, msg.isText)) {
+                        ToolbarActionItem("Translate", Icons.Outlined.Translate) { onAction(MessageAction.TRANSLATE) }
+                    }
                     // Stars the sticker for the optional favorites row (Settings → Extras → Stickers).
                     val stickerExtras = StickerExtrasStore.get(LocalContext.current)
                     val ref = msg.attachment?.sticker

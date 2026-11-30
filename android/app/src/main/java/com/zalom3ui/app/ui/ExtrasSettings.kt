@@ -19,12 +19,15 @@ fun ExtrasSettings(onOpenSavedMessages: () -> Unit = {}) {
     val sections = buildList<Pair<String, List<@Composable () -> Unit>>> {
         // Each feature adds its section here: add("Title" to itsItems()). Most used first.
         add("Privacy" to privacyExtrasItems())
+        add("Hide on screen" to screenPrivacyExtrasItems())
         add("Messages" to messageExtrasItems(onOpenSavedMessages))
+        add("Translation" to translationExtrasItems())
         add("Alerts" to alertExtrasItems())
         add("Stickers" to stickerExtrasItems())
         add("Scheduled messages" to scheduledExtrasItems())
         add("Call recording" to callRecordingExtrasItems())
         add("Export" to exportExtrasItems())
+        add("Chat wallpaper" to wallpaperExtrasItems())
         add("Data" to dataSaverExtrasItems())
     }
     if (sections.isEmpty()) {

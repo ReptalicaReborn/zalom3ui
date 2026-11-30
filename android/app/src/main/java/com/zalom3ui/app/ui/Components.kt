@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -81,6 +82,14 @@ import com.zalom3ui.app.data.MuteOption
 @Composable
 fun Avatar(name: String, url: String, key: String, isGroup: Boolean, size: Dp = 48.dp, modifier: Modifier = Modifier) {
     val shape = if (isGroup) RoundedCornerShape((size.value * 0.30f).dp) else CircleShape
+    if (LocalScreenPrivacy.current.hideAvatars) {
+        // The same icon for everyone, so neither the picture nor the initial gives the chat away.
+        val c = MaterialTheme.colorScheme
+        Box(modifier.size(size).clip(shape).background(c.surfaceContainerHigh), contentAlignment = Alignment.Center) {
+            Icon(if (isGroup) Icons.Outlined.Groups else Icons.Outlined.Person, null, tint = c.onSurfaceVariant, modifier = Modifier.size(size * 0.5f))
+        }
+        return
+    }
     val fallback = @Composable {
         val colors = avatarColors(key)
         Box(

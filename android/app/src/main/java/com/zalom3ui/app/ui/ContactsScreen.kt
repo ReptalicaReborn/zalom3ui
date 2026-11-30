@@ -126,7 +126,7 @@ fun ContactRow(thread: ThreadSummary, onClick: () -> Unit) {
         Avatar(thread.name, thread.avatar, key = thread.key, isGroup = thread.kind == "group", size = 44.dp)
         Spacer(Modifier.width(16.dp))
         Column {
-            Text(thread.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(displayChatName(thread.name, thread.kind == "group", LocalScreenPrivacy.current.hideNames), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (thread.kind == "group") {
                 Text("Group", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
