@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
  * one section below.
  */
 @Composable
-fun ExtrasSettings(onOpenSavedMessages: () -> Unit = {}) {
+fun ExtrasSettings(onOpenSavedMessages: () -> Unit = {}, onResumeCore: () -> Unit = {}) {
     val sections = buildList<Pair<String, List<@Composable () -> Unit>>> {
         // Each feature adds its section here: add("Title" to itsItems()). Most used first.
         add("Privacy" to privacyExtrasItems())
@@ -29,6 +29,7 @@ fun ExtrasSettings(onOpenSavedMessages: () -> Unit = {}) {
         add("Export" to exportExtrasItems())
         add("Chat wallpaper" to wallpaperExtrasItems())
         add("Data" to dataSaverExtrasItems())
+        add("Backup" to backupExtrasItems(onResumeCore))
     }
     if (sections.isEmpty()) {
         Text(

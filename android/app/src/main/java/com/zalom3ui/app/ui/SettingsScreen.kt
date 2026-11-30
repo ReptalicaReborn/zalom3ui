@@ -170,6 +170,8 @@ fun SettingsScreen(
     onPerfLog: (Boolean) -> Unit = {},
     onSyncHistory: () -> Unit = {},
     onOpenSavedMessages: () -> Unit = {},
+    /** Restarts the on-phone core and the live connection, without leaving the page (used after a backup). */
+    onResumeCore: () -> Unit = {},
 ) {
     var onDevice by rememberSaveable { mutableStateOf(current.onDevice) }
     var serverUrl by rememberSaveable { mutableStateOf(current.serverUrl) }
@@ -615,7 +617,7 @@ fun SettingsScreen(
                             ),
                         )
                     }
-                    SettingsPage.EXTRAS -> ExtrasSettings(onOpenSavedMessages)
+                    SettingsPage.EXTRAS -> ExtrasSettings(onOpenSavedMessages, onResumeCore)
                     SettingsPage.ACCOUNT -> {
                         val accountItems = buildList<@Composable () -> Unit> {
                             if (current.onDevice) {

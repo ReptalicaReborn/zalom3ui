@@ -745,6 +745,7 @@ private fun AppNav(vm: AppViewModel) {
                 },
                 onSyncHistory = vm::startHistorySync,
                 onOpenSavedMessages = { nav.navigate(Routes.SAVED_MESSAGES) },
+                onResumeCore = vm::restartLocalServer,
                 onShareCallLog = { vm.shareCallLog { log -> scope.launch { QrActions.shareCallLog(context, log) } } },
                 onClearCallLog = vm::clearCallLog,
                 onShareStartupLog = {
