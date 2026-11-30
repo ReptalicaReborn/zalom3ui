@@ -26,6 +26,7 @@ fun ExtrasSettings(onOpenSavedMessages: () -> Unit = {}) {
         add("Notes & reminders" to notesRemindersExtrasItems())
         add("Translation" to translationExtrasItems())
         add("Alerts" to alertExtrasItems())
+        add("Notifications" to notificationExtrasItems())
         add("Stickers" to stickerExtrasItems())
         add("Scheduled messages" to scheduledExtrasItems())
         add("Call recording" to callRecordingExtrasItems())

@@ -41,6 +41,8 @@ import com.zalom3ui.app.widget.WidgetSync
 import com.zalom3ui.app.data.isManuallyHidden
 import com.zalom3ui.app.data.isOfficialShownOverride
 import com.zalom3ui.app.ui.AlertPrefs
+import com.zalom3ui.app.ui.NotifyMode
+import com.zalom3ui.app.ui.QuietPrefs
 import com.zalom3ui.app.ui.call.CallActivity
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -195,6 +197,9 @@ class MessageNotifier(
     }
 
     private fun show(msg: ChatMessage, threadName: String, reason: String? = null) {
+        // Quiet hours, VIP chats and message requests (all off by default; read fresh so changes apply at once).
+        val delivery = QuietPrefs(context).deliveryFor(msg)
+        if (delivery == NotifyMode.SKIP) return
         val ref = ThreadRef(msg.threadKind, msg.threadId)
         val isGroup = ref.kind == "group"
         val displayTitle = threadName.ifBlank { msg.fromName.ifBlank { "Chat" } }
@@ -390,6 +395,8 @@ class MessageNotifier(
                 .addAction(markRead)
             // Says why a muted chat made noise.
             if (reason != null) builder.setSubText(reason)
+            // Quiet hours: still listed, but no sound, vibration or pop-up.
+            if (delivery == NotifyMode.SILENT) builder.setSilent(true)
             resolvedThreadIcon?.let { icon ->
                 runCatching { builder.setLargeIcon(icon.toIcon(context)) }
             }
