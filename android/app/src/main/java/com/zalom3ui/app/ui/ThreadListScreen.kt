@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
@@ -168,6 +169,8 @@ class ThreadListActions(
     val onJoinGroupLink: (String) -> Unit = {},
     /** Opens the saved messages list; only offered while Settings → Extras → Saved messages is on. */
     val onSavedMessages: () -> Unit = {},
+    /** Moves a chat from "Message requests" to the main list ("Move to main list" in the long-press sheet). */
+    val onMoveRequestToMain: (ThreadSummary) -> Unit = {},
 )
 
 /** Filter modes shown in the chat list's connected pill bar. */
@@ -276,7 +279,7 @@ internal fun findHighlightRanges(text: String, query: String): List<IntRange> {
     return ranges
 }
 
-private enum class RowAction { PIN, UNPIN, MUTE, UNMUTE, READ, UNREAD, DELETE, HIDE_OFFICIAL, HIDE_CHAT, UNHIDE_CHAT }
+private enum class RowAction { PIN, UNPIN, MUTE, UNMUTE, READ, UNREAD, DELETE, HIDE_OFFICIAL, HIDE_CHAT, UNHIDE_CHAT, MOVE_TO_MAIN }
 
 /**
  * The chat list. It takes only the parts of [UiState] it shows, so it skips recomposing when anything else changes;
@@ -304,7 +307,12 @@ fun ThreadListScreen(
     hideOfficialAccounts: Boolean = false,
     /** Thread keys hidden by hand; shown behind the same row as hidden Official Accounts. */
     hiddenChats: Set<String> = emptySet(),
+    /** Chats that are message requests (strangers); they sit behind a "Message requests (N)" row. Empty = feature off. */
+    requestKeys: Set<String> = emptySet(),
+    /** VIP chats get a small star. */
+    vipKeys: Set<String> = emptySet(),
 ) {
+    var showRequests by rememberSaveable { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(ChatFilter.ALL) }
@@ -318,6 +326,7 @@ fun ThreadListScreen(
     }
     BackHandler(enabled = searching) { closeSearch() }
     BackHandler(enabled = !searching && filter == ChatFilter.OFFICIAL) { filter = ChatFilter.ALL }
+    BackHandler(enabled = !searching && showRequests) { showRequests = false }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val latestOnSearchMessages by rememberUpdatedState(actions.onSearchMessages)
@@ -328,8 +337,18 @@ fun ThreadListScreen(
         latestOnSearchMessages(if (searching) query else "")
     }
     // The chat list shows conversations; contacts you never talked to are under search and "New chat".
-    val chats = remember(threads, drafts) {
+    val allChats = remember(threads, drafts) {
         threads.filter { it.lastMessage != null || it.pinned || it.unread > 0 || !drafts[it.ref.key].isNullOrBlank() }
+    }
+    // Message requests are either the whole list (row opened) or left out of it; search still finds them.
+    val requestCount = remember(allChats, requestKeys) { allChats.count { it.key in requestKeys } }
+    val inRequests = showRequests && requestCount > 0
+    val chats = remember(allChats, requestKeys, inRequests, searching) {
+        when {
+            requestKeys.isEmpty() || searching -> allChats
+            inRequests -> allChats.filter { it.key in requestKeys }
+            else -> allChats.filterNot { it.key in requestKeys }
+        }
     }
     val unreadChatCount = remember(chats, hideOfficialAccounts, hiddenChats) {
         chats.count { it.unread > 0 && !isChatHidden(it, hideOfficialAccounts, hiddenChats) }
@@ -363,6 +382,7 @@ fun ThreadListScreen(
             RowAction.HIDE_OFFICIAL -> actions.onHideOfficialAccounts()
             RowAction.HIDE_CHAT -> actions.onHideChat(thread)
             RowAction.UNHIDE_CHAT -> actions.onUnhideChat(thread)
+            RowAction.MOVE_TO_MAIN -> actions.onMoveRequestToMain(thread)
         }
     }
 
@@ -535,6 +555,15 @@ fun ThreadListScreen(
                         )
                     }
                 }
+                if (!searching && requestCount > 0) {
+                    item(key = "requests-row", contentType = "official-row") {
+                        OfficialAccountsRow(
+                            text = "Message requests ($requestCount)",
+                            hint = if (inRequests) "Back to all chats" else "People who are not your friends",
+                            onClick = { showRequests = !inRequests },
+                        )
+                    }
+                }
                 if (!searching && officialCount > 0 && activeFilter == ChatFilter.OFFICIAL) {
                     item(key = "official-back", contentType = "official-row") {
                         OfficialAccountsRow(
@@ -579,6 +608,7 @@ fun ThreadListScreen(
                                 selected = thread.key == selectedKey,
                                 typing = typing[thread.key],
                                 draft = drafts[thread.ref.key],
+                                vip = thread.key in vipKeys,
                                 swipeEnabled = true,
                                 onClick = { actions.onOpen(thread) },
                                 onLongClick = { sheetFor = thread },
@@ -593,6 +623,7 @@ fun ThreadListScreen(
                             selected = thread.key == selectedKey,
                             typing = typing[thread.key],
                             draft = drafts[thread.ref.key],
+                            vip = thread.key in vipKeys,
                             swipeEnabled = true,
                             onClick = { actions.onOpen(thread) },
                             onLongClick = { sheetFor = thread },
@@ -628,6 +659,7 @@ fun ThreadListScreen(
             thread = thread,
             hidden = isChatHidden(thread, hideOfficialAccounts, hiddenChats) ||
                 (activeFilter == ChatFilter.OFFICIAL && thread.isOfficialAccount && !isOfficialShownOverride(hiddenChats, thread.key)),
+            isRequest = thread.key in requestKeys,
             onDismiss = { sheetFor = null },
             onAction = { onRowAction(thread, it) },
         )
@@ -895,6 +927,8 @@ private fun ConversationRow(
     selected: Boolean = false,
     typing: TypingInfo?,
     draft: String? = null,
+    /** Shows a small star: a VIP chat (always notifies). */
+    vip: Boolean = false,
     swipeEnabled: Boolean = true,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -1110,8 +1144,17 @@ private fun ConversationRow(
                                     color = if (unread) colors.primary else colors.onSurfaceVariant,
                                 )
                             }
-                            if (thread.pinned) {
+                            if (vip) {
                                 if (last != null) Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    Icons.Filled.Star,
+                                    contentDescription = "VIP",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = colors.tertiary,
+                                )
+                            }
+                            if (thread.pinned) {
+                                if (last != null || vip) Spacer(Modifier.width(4.dp))
                                 Icon(
                                     Icons.Outlined.PushPin,
                                     contentDescription = "Pinned",
@@ -1331,6 +1374,7 @@ private fun MessageSearchHitRow(
 private fun ThreadActionsSheet(
     thread: ThreadSummary,
     hidden: Boolean,
+    isRequest: Boolean = false,
     onDismiss: () -> Unit,
     onAction: (RowAction) -> Unit,
 ) {
@@ -1417,6 +1461,13 @@ private fun ThreadActionsSheet(
                     label = "Hide official accounts",
                     icon = Icons.Outlined.VisibilityOff,
                     onClick = { onAction(RowAction.HIDE_OFFICIAL) },
+                )
+            }
+            if (isRequest) {
+                SheetActionRow(
+                    label = "Move to main list",
+                    icon = Icons.Outlined.MarkChatUnread,
+                    onClick = { onAction(RowAction.MOVE_TO_MAIN) },
                 )
             }
             if (hidden) {

@@ -1177,6 +1177,18 @@ private fun ChatMenu(
                 open = false
                 onMarkUnread()
             }
+            // VIP chats always notify, also in quiet hours; offered while quiet hours or message requests are on.
+            if (open && thread != null) {
+                val quietPrefs = remember { QuietPrefs(context) }
+                val quiet by QuietPrefs.snapshot.collectAsState()
+                if (quiet.quietOn || quiet.requestsOn) {
+                    val vip = thread.key in quiet.vips
+                    MenuEntry(if (vip) "Remove from VIPs" else "Always notify (VIP)", if (vip) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications) {
+                        open = false
+                        quietPrefs.setVip(thread.key, !vip)
+                    }
+                }
+            }
             MenuEntry("Disappearing messages", Icons.Outlined.Timer) {
                 open = false
                 onDisappearing()
