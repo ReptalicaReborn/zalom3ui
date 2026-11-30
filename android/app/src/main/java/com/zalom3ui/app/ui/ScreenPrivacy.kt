@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.zalom3ui.app.widget.WidgetSync
 
 /**
  * Settings → Extras → Hide on screen: keeps what is on the screen out of sight of people looking over your shoulder.
@@ -59,8 +60,13 @@ private fun SharedPreferences.toScreenPrivacy() = ScreenPrivacy(
     hideNames = getBoolean(KEY_HIDE_NAMES, false),
 )
 
+/** The stored switches, for places without Compose (the home-screen widget). */
+fun loadScreenPrivacy(context: Context): ScreenPrivacy = prefs(context).toScreenPrivacy()
+
 fun setScreenPrivacy(context: Context, key: String, on: Boolean) {
     prefs(context).edit().putBoolean(key, on).apply()
+    // The widget hides the same things.
+    WidgetSync.refreshViews(context)
 }
 
 /** The stored switches as Compose state, for providing [LocalScreenPrivacy]; a change applies at once. */

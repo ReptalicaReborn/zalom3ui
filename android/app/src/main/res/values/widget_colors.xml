@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Home-screen widget; Android 12+ takes the wallpaper colours instead (values-v31). -->
+    <color name="widget_surface">#FDFBFF</color>
+    <color name="widget_text">#1A1B20</color>
+    <color name="widget_text_secondary">#44474F</color>
+    <color name="widget_badge">#0068FF</color>
+    <color name="widget_on_badge">#FFFFFF</color>
+    <color name="widget_avatar_blank">#C4C6D0</color>
+</resources>

@@ -302,6 +302,10 @@ class MainActivity : ComponentActivity() {
                 .putExtra(EXTRA_KIND, ref.kind)
                 .putExtra(EXTRA_ID, ref.id)
 
+        /** What a home-screen widget row adds to an [openChatIntent] template to name its chat. */
+        fun openChatFillIn(ref: ThreadRef): Intent =
+            Intent().putExtra(EXTRA_KIND, ref.kind).putExtra(EXTRA_ID, ref.id)
+
         // Same scrims androidx uses by default for 3-button navigation.
         private val LIGHT_SCRIM = Color.argb(0xe6, 0xFF, 0xFF, 0xFF)
         private val DARK_SCRIM = Color.argb(0x80, 0x1b, 0x1b, 0x1b)

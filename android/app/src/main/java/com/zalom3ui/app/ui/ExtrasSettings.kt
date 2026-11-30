@@ -29,6 +29,7 @@ fun ExtrasSettings(onOpenSavedMessages: () -> Unit = {}) {
         add("Export" to exportExtrasItems())
         add("Chat wallpaper" to wallpaperExtrasItems())
         add("Data" to dataSaverExtrasItems())
+        add("Widget" to widgetExtrasItems())
     }
     if (sections.isEmpty()) {
         Text(

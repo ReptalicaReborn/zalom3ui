@@ -37,6 +37,7 @@ import com.zalom3ui.app.data.IncomingCall
 import com.zalom3ui.app.data.ServerEvent
 import com.zalom3ui.app.data.SettingsStore
 import com.zalom3ui.app.data.ThreadRef
+import com.zalom3ui.app.widget.WidgetSync
 import com.zalom3ui.app.data.isManuallyHidden
 import com.zalom3ui.app.data.isOfficialShownOverride
 import com.zalom3ui.app.ui.AlertPrefs
@@ -142,6 +143,8 @@ class MessageNotifier(
     }
 
     private fun onMessage(event: ServerEvent.Message) {
+        // The home-screen widget learns of it even with no screen open.
+        WidgetSync.onIncomingMessage(context, event.message, event.threadName)
         if (event.notify) {
             showUnlessOfficial(event.message, event.threadName)
         } else if (event.muted) {

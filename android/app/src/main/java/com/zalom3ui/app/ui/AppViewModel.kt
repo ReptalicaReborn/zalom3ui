@@ -42,6 +42,7 @@ import com.zalom3ui.app.server.LocalServer
 import com.zalom3ui.app.server.StayConnectedCoordinator
 import com.zalom3ui.app.server.StartupTiming
 import com.zalom3ui.app.server.ZaloCore
+import com.zalom3ui.app.widget.WidgetSync
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +55,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -272,6 +276,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         StartupTiming.mark("vm-created", SystemClock.uptimeMillis())
         rebuildClient()
+        // The home-screen widget shows the chat list; nothing is written while no widget is added.
+        viewModelScope.launch {
+            combine(_state.map { it.threads }.distinctUntilChanged { a, b -> a === b }, _hiddenChats) { t, h -> t to h }
+                .collect { (t, h) -> if (t.isNotEmpty()) WidgetSync.submit(app, t, h) }
+        }
     }
 
     fun setAppearance(appearance: Appearance) {
@@ -508,6 +517,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _blockedUsers.value = emptySet()
         _groupDeputies.value = emptyMap()
         ConversationShortcuts.clearAll(getApplication())
+        WidgetSync.clear(getApplication())
         launchApi { api ->
             val status = api.logout()
             _state.update { it.copy(status = status, threads = emptyList(), chat = null) }
