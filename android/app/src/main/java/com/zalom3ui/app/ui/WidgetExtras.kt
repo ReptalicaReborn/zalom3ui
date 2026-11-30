@@ -35,7 +35,7 @@ fun widgetExtrasItems(): List<@Composable () -> Unit> = listOf(
         )
     },
     { WidgetSwitch(Icons.Outlined.MarkChatUnread, "Unread chats only", "Leave out chats you have read", { it.unreadOnly }) { o, on -> o.copy(unreadOnly = on) } },
-    { WidgetSwitch(Icons.Outlined.Subject, "Show message previews", "The last message under each name", { it.showPreviews }) { o, on -> o.copy(showPreviews = on) } },
+    { WidgetSwitch(Icons.Outlined.Subject, "Show message previews", "The last message under each name. Hidden while app lock is on", { it.showPreviews }) { o, on -> o.copy(showPreviews = on) } },
 )
 
 @Composable

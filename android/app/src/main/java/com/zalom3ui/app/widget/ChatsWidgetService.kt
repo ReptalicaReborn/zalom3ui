@@ -10,6 +10,7 @@ import com.zalom3ui.app.R
 import com.zalom3ui.app.data.ThreadRef
 import com.zalom3ui.app.server.ConversationShortcuts
 import com.zalom3ui.app.ui.formatListTime
+import com.zalom3ui.app.data.SettingsStore
 import com.zalom3ui.app.ui.loadScreenPrivacy
 import kotlinx.coroutines.runBlocking
 
@@ -29,7 +30,9 @@ private class ChatsWidgetFactory(private val context: Context) : RemoteViewsServ
         rows = if (snapshot == null) {
             emptyList()
         } else {
-            WidgetLogic.rows(snapshot, WidgetSync.loadOptions(context), loadScreenPrivacy(context))
+            // The home screen is outside the app lock: while the lock is on, previews stay hidden as with "Hide latest".
+            val privacy = loadScreenPrivacy(context).let { if (SettingsStore(context).appLockEnabled) it.copy(hideLatest = true) else it }
+            WidgetLogic.rows(snapshot, WidgetSync.loadOptions(context), privacy)
         }
         // Small circles keep each row's share of the binder transaction low.
         avatars = rows.filter { !it.hideAvatar }.mapNotNull { r -> loadAvatar(r)?.let { r.key to it } }.toMap()

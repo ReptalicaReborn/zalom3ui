@@ -115,6 +115,7 @@ import com.zalom3ui.app.data.ServerSettings
 import com.zalom3ui.app.data.SettingsStore
 import com.zalom3ui.app.data.ThemeMode
 import com.zalom3ui.app.security.AppLock
+import com.zalom3ui.app.widget.WidgetSync
 
 
 private enum class SettingsPage(val title: String) {
@@ -771,6 +772,7 @@ private fun PrivacySecuritySettings() {
         if (!enable) {
             store.appLockEnabled = false
             appLockEnabled = false
+            WidgetSync.refreshViews(context) // the widget hides previews while the lock is on
             return
         }
         if (!canAuth) {
@@ -783,6 +785,7 @@ private fun PrivacySecuritySettings() {
                 onSuccess = {
                     store.appLockEnabled = true
                     appLockEnabled = true
+                    WidgetSync.refreshViews(context)
                 },
                 onError = { message ->
                     if (message.isNotBlank()) {
@@ -793,6 +796,7 @@ private fun PrivacySecuritySettings() {
         } else {
             store.appLockEnabled = true
             appLockEnabled = true
+            WidgetSync.refreshViews(context)
         }
     }
 
