@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -14,6 +15,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,10 +58,18 @@ fun TranslatedBlock(msg: ChatMessage, content: Color) {
         HorizontalDivider(color = content.copy(alpha = 0.18f))
         Spacer(Modifier.height(4.dp))
         when (state) {
-            is TranslationState.Busy -> Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp, color = dim)
-                Spacer(Modifier.width(8.dp))
-                Text(state.label, style = MaterialTheme.typography.labelSmall, color = dim)
+            is TranslationState.Busy -> Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 2.dp, color = dim)
+                    Spacer(Modifier.width(8.dp))
+                    Text(state.label, style = MaterialTheme.typography.labelSmall, color = dim)
+                }
+                // While language models download, how far they are.
+                val progress = MessageTranslation.downloadProgress
+                if (progress != null) {
+                    Spacer(Modifier.height(4.dp))
+                    ModelDownloadBar(progress, color = dim)
+                }
             }
             is TranslationState.Shown -> {
                 Text(state.text, style = MaterialTheme.typography.bodyMedium, color = dim)
@@ -124,4 +134,30 @@ fun TranslationDownloadPrompt() {
         confirmButton = { TextButton(onClick = { MessageTranslation.confirmDownload(wifiOnly) }) { Text("Download") } },
         dismissButton = { TextButton(onClick = { MessageTranslation.cancelDownloadPrompt() }) { Text("Cancel") } },
     )
+}
+
+/**
+ * A language-model download: a bar (filled by bytes when Android knows the size, moving while it doesn't) and
+ * "12.3 of 29.8 MB", or "Waiting for Wi-Fi…" while the download hasn't started.
+ */
+@Composable
+fun ModelDownloadBar(progress: ModelDownloadProgress?, color: Color = MaterialTheme.colorScheme.primary) {
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        val fraction = progress?.fraction
+        if (fraction != null && progress.waiting.not()) {
+            LinearProgressIndicator(progress = { fraction }, color = color, modifier = Modifier.fillMaxWidth())
+        } else {
+            LinearProgressIndicator(color = color, modifier = Modifier.fillMaxWidth())
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            when {
+                progress == null -> "Downloading…"
+                progress.waiting -> "Waiting for Wi-Fi… (${progress.label()})"
+                else -> progress.label()
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+        )
+    }
 }

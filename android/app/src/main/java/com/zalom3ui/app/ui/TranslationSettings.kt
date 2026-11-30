@@ -159,7 +159,13 @@ private fun TargetModelRow() {
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
         leadingContent = { Icon(Icons.Outlined.CloudDownload, null) },
         headlineContent = { Text(modelLabel(target)) },
-        supportingContent = { Text("The language you translate into") },
+        supportingContent = {
+            if (state == ModelState.Downloading) {
+                ModelDownloadBar(MessageTranslation.downloadProgress)
+            } else {
+                Text("The language you translate into")
+            }
+        },
         trailingContent = {
             if (state == ModelState.NotDownloaded) {
                 TextButton(enabled = enabled, onClick = { MessageTranslation.downloadModel(target) }) { Text("Download") }
