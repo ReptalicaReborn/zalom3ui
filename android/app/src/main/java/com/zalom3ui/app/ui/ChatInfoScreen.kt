@@ -292,6 +292,8 @@ fun ChatInfoScreen(
                 }
             }
 
+            item(key = "chat_note") { ChatNoteCard(chat.ref) }
+
             item(key = "quick_actions") {
                 Row(
                     Modifier

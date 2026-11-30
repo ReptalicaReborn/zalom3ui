@@ -634,8 +634,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** A tapped notification asks for this chat; the navigation opens it once the chat list is there. */
-    fun requestOpen(ref: ThreadRef) {
-        _state.update { it.copy(openRequest = ref) }
+    fun requestOpen(ref: ThreadRef, msgId: String? = null) {
+        _state.update { it.copy(openRequest = ref, scrollToMsgId = msgId ?: it.scrollToMsgId) }
     }
 
     fun consumeOpenRequest(): ThreadSummary? {
