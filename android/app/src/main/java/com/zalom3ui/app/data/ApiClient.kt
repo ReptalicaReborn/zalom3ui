@@ -228,8 +228,13 @@ class ApiClient internal constructor(rawTransport: Transport) {
     }
 
     /** [reaction] is a reaction key such as "heart", or null to remove ours. */
-    suspend fun react(kind: String, id: String, msgId: String, reaction: String?) {
-        httpPut("threads", kind, id, "messages", msgId, "reaction", body = buildJsonObject { put("reaction", reaction) }.toString())
+    /** [custom]: [reaction] is any emoji or short text (a custom reaction), not one of Zalo's keys. */
+    suspend fun react(kind: String, id: String, msgId: String, reaction: String?, custom: Boolean = false) {
+        val body = buildJsonObject {
+            put("reaction", reaction)
+            if (custom && reaction != null) put("custom", true)
+        }
+        httpPut("threads", kind, id, "messages", msgId, "reaction", body = body.toString())
     }
 
     suspend fun recall(kind: String, id: String, msgId: String) {
@@ -522,6 +527,13 @@ class ApiClient internal constructor(rawTransport: Transport) {
         return execute("PUT", path("prefs"), jsonBody(body.toString()))
     }
 
+    /** Zalo chat labels (`GET /api/labels`); only called while "Show Zalo labels" is on. */
+    suspend fun labels(): LabelsResponse = get("labels")
+
+    /** Replaces the whole label list; the core refetches and retries once if Zalo says the version is stale. */
+    suspend fun putLabels(labels: List<ChatLabel>, version: Long? = null): LabelsResponse =
+        execute("PUT", path("labels"), jsonBody(json.encodeToString(PutLabelsBody.serializer(), PutLabelsBody(labels, version))))
+
     suspend fun typing(kind: String, id: String) {
         post<Unit>("threads", kind, id, "typing")
     }
@@ -584,6 +596,7 @@ class ApiClient internal constructor(rawTransport: Transport) {
             "message_deleted" -> ServerEvent.MessageDeleted(obj.threadRef(), obj.string("id"))
             "typing" -> ServerEvent.Typing(obj.threadRef(), obj.string("uid"), obj.string("name"))
             "threads" -> ServerEvent.ThreadsChanged
+            "labels" -> ServerEvent.LabelsChanged
             "upload_progress" -> {
                 val uploadId = obj.string("uploadId")
                 if (uploadId.isEmpty()) {

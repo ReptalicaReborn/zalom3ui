@@ -345,6 +345,11 @@ async fn dispatch_parsed_inner(
             }
             _ => Ok(empty_response(405)),
         },
+        ["api", "labels"] => match method {
+            "GET" => Ok(json_response(200, &state.session.get_labels().await?)),
+            "PUT" => handle_put_labels(state, &body).await,
+            _ => Ok(empty_response(405)),
+        },
         ["api", "threads", kind, id, "pin"] => match method {
             "PUT" => handle_put_pin(state, kind, id, &body).await,
             _ => Ok(empty_response(405)),
@@ -727,6 +732,13 @@ async fn handle_put_replay_mode(state: &AppState, body: &Bytes) -> ApiResult<Emb
     Ok(json_response(200, &json!({ "mode": mode.as_str() })))
 }
 
+/// `{ "labels": [...], "version": n? }`: replaces the whole label list.
+async fn handle_put_labels(state: &AppState, body: &Bytes) -> ApiResult<EmbeddedResponse> {
+    let (labels, version) = crate::session::labels::parse_put_body(body)?;
+    let out = state.session.put_labels(labels, version).await?;
+    Ok(json_response(200, &out))
+}
+
 async fn handle_put_pin(
     state: &AppState,
     kind: &str,
@@ -1056,10 +1068,12 @@ async fn handle_put_reaction(
         Some(Value::String(s)) => Some(s.as_str()),
         _ => return Err(HttpError::bad_request("reaction must be a string or null")),
     };
-    state
-        .session
-        .set_reaction(kind, id, msg_id, reaction)
-        .await?;
+    // `"custom": true`: the reaction is any emoji or short text, not one of Zalo's keys.
+    let custom = val.get("custom").and_then(Value::as_bool).unwrap_or(false);
+    match reaction {
+        Some(icon) if custom => state.session.set_custom_reaction(kind, id, msg_id, icon).await?,
+        _ => state.session.set_reaction(kind, id, msg_id, reaction).await?,
+    }
     Ok(empty_response(204))
 }
 

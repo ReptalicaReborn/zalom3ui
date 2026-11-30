@@ -120,6 +120,20 @@ pub fn reaction_code(key: &str) -> Option<&'static str> {
     REACTIONS.iter().find(|r| r.key == key).map(|r| r.code)
 }
 
+/// Zalo's code for a reaction given by its emoji (e.g. `"❤️"` -> `"/-heart"`), ignoring the
+/// emoji variation selector, so picking a standard emoji sends the standard reaction.
+pub fn reaction_code_for_emoji(emoji: &str) -> Option<&'static str> {
+    let bare = |s: &str| s.replace('\u{FE0F}', "");
+    let wanted = bare(emoji);
+    REACTIONS
+        .iter()
+        .find(|r| bare(r.emoji) == wanted)
+        .map(|r| r.code)
+}
+
+/// The longest custom reaction accepted, in characters (Zalo shows reactions in a small chip).
+pub const MAX_CUSTOM_REACTION_CHARS: usize = 30;
+
 /// Looks up a reaction definition by Zalo's wire code (e.g. `"/-heart"`).
 pub fn reaction_by_code(code: &str) -> Option<&'static ReactionDef> {
     REACTIONS.iter().find(|r| r.code == code)

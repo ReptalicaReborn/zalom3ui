@@ -20,6 +20,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -259,8 +260,11 @@ private fun AppNav(vm: AppViewModel) {
     }
     LaunchedEffect(polls) { vm.pollEvents.collect { polls.onChanged(it) } }
 
+    // Only the name is observed here, so the root does not recompose on every state change.
+    val ownName by remember(vm) { vm.state.map { it.status?.ownName } }.collectAsStateWithLifecycle(null)
     val reducedMotion = LocalReducedMotion.current
-    CompositionLocalProvider(LocalPolls provides polls, LocalUploadProgress provides vm.uploadProgress, LocalDataSaver provides rememberDataSaver(), LocalScreenPrivacy provides rememberScreenPrivacy()) {
+    CompositionLocalProvider(LocalPolls provides polls, LocalUploadProgress provides vm.uploadProgress, LocalDataSaver provides rememberDataSaver(), LocalScreenPrivacy provides rememberScreenPrivacy(), LocalOwnName provides ownName) {
+    ProvideChatLabels(vm) {
     NavHost(
         navController = nav,
         startDestination = Routes.HOME,
@@ -280,6 +284,7 @@ private fun AppNav(vm: AppViewModel) {
         screen(Routes.HOME, nav) {
             val state by vm.state.collectAsStateWithLifecycle()
             // Remembered: a new instance each recomposition would make the chat list and every row recompose too.
+            val quietPrefsForActions = remember { QuietPrefs(context) }
             val listActions = remember(vm, nav) {
                 ThreadListActions(
                     onOpen = { thread ->
@@ -297,6 +302,7 @@ private fun AppNav(vm: AppViewModel) {
                     onMarkRead = { vm.markThreadRead(it.ref) },
                     onMarkUnread = { vm.markUnread(it.ref) },
                     onHideOfficialAccounts = { vm.setHideOfficialAccounts(true) },
+                    onMoveRequestToMain = { quietPrefsForActions.movedToMain = quietPrefsForActions.movedToMain + it.key },
                     onHideChat = { vm.setChatHidden(it.ref, true) },
                     onUnhideChat = { vm.setChatHidden(it.ref, false, official = it.isOfficialAccount) },
                     onDelete = { vm.deleteConversation(it.ref) },
@@ -376,7 +382,33 @@ private fun AppNav(vm: AppViewModel) {
                     // The fields go in as they are (no copies), so the list skips when none of them changed.
                     val hideOfficialAccounts by vm.hideOfficialAccounts.collectAsStateWithLifecycle()
                     val hiddenChats by vm.hiddenChats.collectAsStateWithLifecycle()
+                    // Quiet hours / VIPs / message requests (Settings → Extras → Notifications); all off by default.
+                    val quiet by QuietPrefs.snapshot.collectAsStateWithLifecycle()
+                    val quietPrefs = remember { QuietPrefs(context) }
+                    LaunchedEffect(state.threads) {
+                        QuietPrefs.knownChats = state.threads.filter { it.kind == "user" || it.kind == "group" }.map { it.key to it.name }
+                    }
+                    // The friends list is only fetched on demand, so fetch it while requests are on; an empty or
+                    // failed list means "no requests" (nothing is hidden by mistake).
+                    LaunchedEffect(quiet.requestsOn) { if (quiet.requestsOn) vm.loadFriends() }
+                    LaunchedEffect(state.friends) {
+                        if (quiet.requestsOn && state.friends.isNotEmpty()) quietPrefs.friendIds = state.friends.mapTo(HashSet()) { it.id }
+                    }
+                    // Chats I wrote in stay in the main list for good (the notifier reads this too).
+                    LaunchedEffect(state.threads, quiet.requestsOn) {
+                        if (quiet.requestsOn) {
+                            val mine = state.threads.filter { it.kind == "user" && it.lastMessage?.isSelf == true }.map { it.key }
+                            if (!quietPrefs.writtenKeys.containsAll(mine)) quietPrefs.writtenKeys = quietPrefs.writtenKeys + mine
+                        }
+                    }
+                    val requestKeys = remember(quiet, state.threads, state.friends) {
+                        if (!quiet.requestsOn) emptySet() else {
+                            QuietRules.requestKeys(state.threads, state.friends.mapTo(HashSet()) { it.id }, quietPrefs.writtenKeys, quiet.movedToMain)
+                        }
+                    }
                     ThreadListScreen(
+                        requestKeys = requestKeys,
+                        vipKeys = if (quiet.quietOn || quiet.requestsOn) quiet.vips else emptySet(),
                         hideOfficialAccounts = hideOfficialAccounts,
                         hiddenChats = hiddenChats,
                         threads = state.threads,
@@ -745,6 +777,7 @@ private fun AppNav(vm: AppViewModel) {
                 },
                 onSyncHistory = vm::startHistorySync,
                 onOpenSavedMessages = { nav.navigate(Routes.SAVED_MESSAGES) },
+                onResumeCore = vm::restartLocalServer,
                 onShareCallLog = { vm.shareCallLog { log -> scope.launch { QrActions.shareCallLog(context, log) } } },
                 onClearCallLog = vm::clearCallLog,
                 onShareStartupLog = {
@@ -755,6 +788,7 @@ private fun AppNav(vm: AppViewModel) {
                 },
             )
         }
+    }
     }
     }
 }

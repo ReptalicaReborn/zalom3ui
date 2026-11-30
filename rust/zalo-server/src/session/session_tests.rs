@@ -1025,3 +1025,45 @@ async fn reactions_in_one_frame_send_each_message_once_with_its_latest_state() {
     assert_eq!(updated.len(), 1);
     assert_eq!(updated[0]["message"]["reactions"][0]["count"], 2);
 }
+
+#[tokio::test]
+async fn custom_reactions_send_any_emoji_or_short_text() {
+    let mut r = rig();
+    r.ingest(incoming("1", 1000, json!({}), false)).await;
+    r.drain_events();
+
+    r.session
+        .set_custom_reaction(ThreadKind::User, "100", "1", " 🥳 ")
+        .await
+        .unwrap();
+    assert_eq!(r.api.calls()[0].args[0], "🥳", "sent as the text itself, trimmed");
+    let events = r.drain_events();
+    assert_eq!(
+        of_type(&events, "message_updated").last().unwrap()["message"]["reactions"],
+        json!([{ "key": "🥳", "emoji": "🥳", "count": 1, "mine": true }])
+    );
+
+    // A standard emoji goes out as Zalo's own reaction, with or without the variation selector.
+    r.session
+        .set_custom_reaction(ThreadKind::User, "100", "1", "❤")
+        .await
+        .unwrap();
+    assert_eq!(r.api.calls()[1].args[0], "/-heart");
+
+    for bad in ["", "   ", "a\nb", &"x".repeat(MAX_CUSTOM_REACTION_CHARS + 1)] {
+        assert!(
+            r.session
+                .set_custom_reaction(ThreadKind::User, "100", "1", bad)
+                .await
+                .is_err(),
+            "{bad:?} must be refused"
+        );
+    }
+    assert_eq!(r.api.calls().len(), 2, "nothing sent for a refused reaction");
+    // Plain reactions still only take Zalo's keys.
+    assert!(r
+        .session
+        .set_reaction(ThreadKind::User, "100", "1", Some("🥳"))
+        .await
+        .is_err());
+}

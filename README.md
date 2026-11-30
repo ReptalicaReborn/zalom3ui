@@ -77,7 +77,7 @@ The details (how a request travels, events, calls, storage, the connection lifec
 | Friends | Friend requests (accept, decline, sent), add a friend by phone number |
 | Groups | Create, add or remove members, rename, leave (optionally silently) |
 | Appearance | Light, dark or system theme, wallpaper colors (Android 12+), tinted chat background, per-chat colors |
-| Extras (all off at first) | *Settings → Extras*: keep recalled messages, read without sending "seen", don't send "typing…", double-tap to react ❤️, saved messages, keyword and mention alerts in muted chats, recent / favorite stickers and "My stickers" (sent as photos or GIFs), scheduled messages (sent while Zalỏ runs), call recording (with a consent notice and an optional beep), export a chat (.txt or .zip with photos), data saver for photos on mobile data, hide previews / messages / avatars / names on screen, on-device message translation (Google ML Kit), chat wallpaper (global or per chat) |
+| Extras (all off at first) | *Settings → Extras*: keep recalled messages, read without sending "seen", don't send "typing…", double-tap to react ❤️, custom reactions (any emoji or short text), saved messages, keyword and mention alerts in muted chats, recent / favorite stickers and "My stickers" (sent as photos or GIFs), scheduled messages (sent while Zalỏ runs), call recording (with a consent notice and an optional beep), export a chat (.txt or .zip with photos), data saver for photos on mobile data, hide previews / messages / avatars / names on screen, on-device message translation (Google ML Kit), chat wallpaper (global or per chat), Zalo chat labels (synced with Zalo), quick replies (`/` in the message box), private notes on chats, message reminders, quiet hours with VIP chats, a "Message requests" list for people who are not friends, a home-screen widget, and an encrypted backup and restore of the login, saved chats and settings |
 
 **Not supported:** group calls, mini apps, reminders, editing your profile.
 
@@ -228,7 +228,7 @@ The standalone server, and the core inside the app, answer the same API. All end
 | `GET` | `/threads/:kind/:id/info` | `{lastOnline}` for users, `{members}` for groups |
 | `GET` | `/threads/:kind/:id/messages?before=&limit=` | Messages (`kind` is `user` or `group`) |
 | `POST` | `/threads/:kind/:id/messages` | Send `{ "text", "quoteId"?, "mentions"?: [{uid, pos, len}] }` |
-| `PUT` | `/threads/:kind/:id/messages/:msgId/reaction` | `{ "reaction": "heart" }` (see `GET /reactions`), `null` to remove |
+| `PUT` | `/threads/:kind/:id/messages/:msgId/reaction` | `{ "reaction": "heart" }` (see `GET /reactions`), `null` to remove; `{ "reaction": "🥳", "custom": true }` reacts with any emoji or text up to 30 characters |
 | `POST` | `/threads/:kind/:id/messages/:msgId/recall` | Recall your own message for everyone |
 | `DELETE` | `/threads/:kind/:id/messages/:msgId` | Delete a message for yourself |
 | `POST` | `/threads/:kind/:id/messages/:msgId/forward` | `{ "to": [{kind, id}] }` (text messages) |

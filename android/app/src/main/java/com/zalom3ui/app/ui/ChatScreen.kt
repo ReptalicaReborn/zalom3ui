@@ -89,6 +89,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.AddPhotoAlternate
 import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CheckCircle
@@ -98,6 +99,7 @@ import androidx.compose.material.icons.outlined.ContactPage
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.AddAlert
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EmojiEmotions
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -294,7 +296,7 @@ class ChatActions(
 /** Photos and videos picked at once from the system photo picker. */
 private const val MAX_PICKED_MEDIA = 20
 
-private enum class MessageAction { REPLY, COPY, FORWARD, PIN_NOTE, SELECT, RECALL, DELETE, SAVE, TRANSLATE }
+private enum class MessageAction { REPLY, COPY, FORWARD, PIN_NOTE, SELECT, RECALL, DELETE, SAVE, TRANSLATE, REMIND }
 
 /** Messages from the same person this close together are drawn as one group of bubbles. */
 private const val GROUP_GAP_MS = 5 * 60_000L
@@ -546,6 +548,7 @@ private fun ChatScreenContent(
     val savedEnabled by MessageExtras.savedEnabled.collectAsState()
     val savedMessages by MessageExtras.saved.collectAsState()
 
+    var remindFor by remember(chat.ref) { mutableStateOf<ChatMessage?>(null) }
     val onAction: (ChatMessage, MessageAction) -> Unit = { msg, action ->
         menuFor = null
         when (action) {
@@ -563,6 +566,7 @@ private fun ChatScreenContent(
             }
             MessageAction.FORWARD -> actions.onForward(msg)
             MessageAction.TRANSLATE -> MessageTranslation.translateNow(msg)
+            MessageAction.REMIND -> remindFor = msg
             MessageAction.PIN_NOTE -> {
                 val noteTitle = msg.text.trim()
                 if (isGroup && noteTitle.isNotEmpty()) {
@@ -661,6 +665,7 @@ private fun ChatScreenContent(
                                     Icon(Icons.Outlined.Videocam, contentDescription = "Video call")
                                 }
                             }
+                            ChatNoteButton(chat.ref)
                             IconButton(onClick = {
                                 if (searching) closeSearch() else searching = true
                             }) {
@@ -693,6 +698,7 @@ private fun ChatScreenContent(
                     initialDraft = initialDraft,
                     onDraftChange = actions.onDraftChange,
                     isGroup = isGroup,
+                    chatName = chat.name,
                     members = chat.members,
                     sending = chat.sending,
                     uploading = chat.uploading,
@@ -810,6 +816,7 @@ private fun ChatScreenContent(
         }
         // Asks before a translation language model is downloaded (Settings → Extras → Translation).
         TranslationDownloadPrompt()
+        remindFor?.let { RemindMeDialog(chat.ref, chat.name, it) { remindFor = null } }
     }
 
     reactionsFor?.let { msgId ->
@@ -1176,6 +1183,18 @@ private fun ChatMenu(
             MenuEntry("Mark as unread", Icons.Outlined.MarkChatUnread) {
                 open = false
                 onMarkUnread()
+            }
+            // VIP chats always notify, also in quiet hours; offered while quiet hours or message requests are on.
+            if (open && thread != null) {
+                val quietPrefs = remember { QuietPrefs(context) }
+                val quiet by QuietPrefs.snapshot.collectAsState()
+                if (quiet.quietOn || quiet.requestsOn) {
+                    val vip = thread.key in quiet.vips
+                    MenuEntry(if (vip) "Remove from VIPs" else "Always notify (VIP)", if (vip) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications) {
+                        open = false
+                        quietPrefs.setVip(thread.key, !vip)
+                    }
+                }
             }
             MenuEntry("Disappearing messages", Icons.Outlined.Timer) {
                 open = false
@@ -2743,7 +2762,10 @@ private fun Reactions(msg: ChatMessage, onClick: () -> Unit, modifier: Modifier 
                 Text(
                     if (r.count > 1) "${r.emoji} ${r.count}" else r.emoji,
                     style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    // A custom reaction can be a short text: keep the chip small.
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 140.dp).padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
         }
@@ -2784,7 +2806,7 @@ private fun ReactionsDetailsSheet(
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(r.emoji, fontSize = 26.sp)
+                    Text(r.emoji, fontSize = 26.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -2888,6 +2910,8 @@ private fun FocusedMessageOverlay(
                                 contentAlignment = Alignment.Center,
                             ) { Text(emoji, fontSize = 24.sp) }
                         }
+                        // Optional custom reactions (Settings → Extras → Messages): any emoji or short text.
+                        CustomReactionButton(onPicked = { icon -> onReact(CUSTOM_REACTION_PREFIX + icon) })
                     }
                 }
             }
@@ -2949,6 +2973,10 @@ private fun FocusedMessageOverlay(
                     if (savable != null && MyStickerStore.get(LocalContext.current).enabled) {
                         val saveAsSticker = rememberSaveAsSticker(savable, onDismiss)
                         ToolbarActionItem("Save as sticker", Icons.Outlined.AddPhotoAlternate) { saveAsSticker() }
+                    }
+                    // Optional (Settings → Extras → Notes & reminders).
+                    if (remindersEnabled()) {
+                        ToolbarActionItem("Remind me", Icons.Outlined.AddAlert) { onAction(MessageAction.REMIND) }
                     }
                     if (canSave) {
                         ToolbarActionItem(if (isSaved) "Unsave" else "Save", if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder) { onAction(MessageAction.SAVE) }
@@ -3029,6 +3057,7 @@ private fun Composer(
     initialDraft: String,
     onDraftChange: (String) -> Unit,
     isGroup: Boolean,
+    chatName: String,
     members: List<GroupMember>?,
     sending: Boolean,
     uploading: Int,
@@ -3124,6 +3153,17 @@ private fun Composer(
         if (q == null) emptyList() else members.orEmpty().filter { foldForSearch(it.name).contains(q) }.take(6)
     }
 
+    // Quick replies (Settings → Extras): "/query" at the cursor opens a list of saved answers.
+    QuickReplies.init(context)
+    val quickEnabled by QuickReplies.enabled.collectAsStateWithLifecycle()
+    val quickReplies by QuickReplies.replies.collectAsStateWithLifecycle()
+    val ownName = LocalOwnName.current
+    val slash = remember(value, quickEnabled) {
+        if (quickEnabled && value.selection.collapsed) QuickReplyLogic.slashTokenAt(value.text, value.selection.start) else null
+    }
+    val slashMatches = remember(slash, quickReplies) { slash?.let { QuickReplyLogic.filter(quickReplies, it.second) }.orEmpty() }
+    var showQuickList by remember { mutableStateOf(false) }
+
     fun updateValue(newValue: TextFieldValue) {
         if (newValue.text != value.text) {
             onDraftChange(newValue.text)
@@ -3142,6 +3182,15 @@ private fun Composer(
         val tag = "@${member.name} "
         updateValue(TextFieldValue(value.text.replaceRange(start, end, tag), TextRange(start + tag.length)))
         mentioned += member
+    }
+
+    // Replaces the typed "/query" (or the selection, from the button) with the expanded text; still editable.
+    fun insertQuickReply(reply: QuickReply) {
+        val text = expandQuickReply(context, reply, chatName, ownName)
+        val start = slash?.first ?: value.selection.min
+        val end = if (slash != null) value.selection.start else value.selection.max
+        updateValue(TextFieldValue(value.text.replaceRange(start, end, text), TextRange(start + text.length)))
+        showQuickList = false
     }
 
     fun backspace() {
@@ -3248,6 +3297,8 @@ private fun Composer(
                 }
             }
         }
+        if (!isRecording && slashMatches.isNotEmpty()) QuickReplySuggestions(slashMatches, ::insertQuickReply)
+        if (showQuickList) QuickReplyPickerDialog(quickReplies, ::insertQuickReply) { showQuickList = false }
         val ultra = LocalUltraExpressive.current
         val buttonSize = if (ultra) 116.dp else 48.dp
         val showSendButton = value.text.isNotBlank() || sending || (isRecording && recordingLocked)
@@ -3360,6 +3411,11 @@ private fun Composer(
                                     }
                                 },
                             )
+                            if (quickEnabled) {
+                                IconButton(onClick = { showQuickList = true }) {
+                                    Icon(Icons.Outlined.Bolt, contentDescription = "Quick replies", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
                         }
                     }
                 }

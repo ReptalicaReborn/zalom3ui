@@ -83,13 +83,37 @@
             android:name=".server.CallActionReceiver"
             android:exported="false" />
 
+        <!-- Message reminders (Settings → Extras): the alarm and "Snooze 1 hour"; next to the notifier. -->
+        <receiver
+            android:name=".server.ReminderReceiver"
+            android:exported="false" />
+
         <receiver
             android:name=".server.BootReceiver"
             android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Home-screen widget: recent chats, read from a small snapshot file the app writes (nothing starts the core). -->
+        <receiver
+            android:name=".widget.ChatsWidgetProvider"
+            android:exported="false"
+            android:label="@string/widget_title">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/chats_widget_info" />
+        </receiver>
+
+        <service
+            android:name=".widget.ChatsWidgetService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
 
         <!-- Shares the login QR code image with other apps. -->
         <provider

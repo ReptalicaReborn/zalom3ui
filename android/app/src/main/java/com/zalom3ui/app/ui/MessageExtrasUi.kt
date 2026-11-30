@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddReaction
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material3.Icon
@@ -32,6 +33,7 @@ import androidx.compose.ui.platform.LocalContext
  */
 fun messageExtrasItems(onOpenSaved: () -> Unit): List<@Composable () -> Unit> = listOf(
     { DoubleTapRow() },
+    { CustomReactionsRow() },
     { SavedSwitchRow() },
     { SavedListRow(onOpenSaved) },
 )
@@ -41,6 +43,19 @@ private fun DoubleTapRow() {
     MessageExtras.init(LocalContext.current)
     val on by MessageExtras.doubleTapHeart.collectAsState()
     SwitchRow(Icons.Outlined.Favorite, "Double-tap to react ❤️", "Double-tap a message to add or remove your ❤️", on, MessageExtras::setDoubleTapHeart)
+}
+
+@Composable
+private fun CustomReactionsRow() {
+    MessageExtras.init(LocalContext.current)
+    val on by MessageExtras.customReactions.collectAsState()
+    SwitchRow(
+        Icons.Outlined.AddReaction,
+        "Custom reactions",
+        "Adds + to the reactions: any emoji or a short text. Others see it as Zalo shows custom reactions",
+        on,
+        MessageExtras::setCustomReactions,
+    )
 }
 
 @Composable

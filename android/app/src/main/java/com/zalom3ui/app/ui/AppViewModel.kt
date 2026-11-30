@@ -10,6 +10,7 @@ import com.zalom3ui.app.data.ApiException
 import com.zalom3ui.app.data.Appearance
 import com.zalom3ui.app.data.BoardItem
 import com.zalom3ui.app.data.ChatAccent
+import com.zalom3ui.app.data.ChatLabel
 import com.zalom3ui.app.data.ChatMessage
 import com.zalom3ui.app.data.CreatePollRequest
 import com.zalom3ui.app.data.FoundUser
@@ -42,6 +43,7 @@ import com.zalom3ui.app.server.LocalServer
 import com.zalom3ui.app.server.StayConnectedCoordinator
 import com.zalom3ui.app.server.StartupTiming
 import com.zalom3ui.app.server.ZaloCore
+import com.zalom3ui.app.widget.WidgetSync
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,6 +56,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -169,6 +174,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Thread keys hidden by hand from the chat list ("Hide chat"). */
     val hiddenChats: StateFlow<Set<String>> = _hiddenChats.asStateFlow()
 
+    private val _labels = MutableStateFlow(LabelsState())
+    /** Zalo chat labels; empty and off until Settings → Extras → Labels is switched on (ui/LabelsUi.kt). */
+    val labels: StateFlow<LabelsState> = _labels.asStateFlow()
+    private var labelSavesInFlight = 0
+
     private val _reducedMotion = MutableStateFlow(settingsStore.reducedMotion)
     /** User preference for reduced motion (combined with system setting at the theme root). */
     val reducedMotion: StateFlow<Boolean> = _reducedMotion.asStateFlow()
@@ -272,6 +282,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         StartupTiming.mark("vm-created", SystemClock.uptimeMillis())
         rebuildClient()
+        // The home-screen widget shows the chat list; nothing is written while no widget is added.
+        viewModelScope.launch {
+            combine(_state.map { it.threads }.distinctUntilChanged { a, b -> a === b }, _hiddenChats) { t, h -> t to h }
+                .collect { (t, h) -> if (t.isNotEmpty()) WidgetSync.submit(app, t, h) }
+        }
     }
 
     fun setAppearance(appearance: Appearance) {
@@ -508,6 +523,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _blockedUsers.value = emptySet()
         _groupDeputies.value = emptyMap()
         ConversationShortcuts.clearAll(getApplication())
+        WidgetSync.clear(getApplication())
         launchApi { api ->
             val status = api.logout()
             _state.update { it.copy(status = status, threads = emptyList(), chat = null) }
@@ -634,8 +650,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** A tapped notification asks for this chat; the navigation opens it once the chat list is there. */
-    fun requestOpen(ref: ThreadRef) {
-        _state.update { it.copy(openRequest = ref) }
+    fun requestOpen(ref: ThreadRef, msgId: String? = null) {
+        _state.update { it.copy(openRequest = ref, scrollToMsgId = msgId ?: it.scrollToMsgId) }
     }
 
     fun consumeOpenRequest(): ThreadSummary? {
@@ -1337,10 +1353,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(selected = message, forwardingMany = emptyList()) }
     }
 
-    /** Tapping the reaction we already gave removes it, as in the official app. */
+    /**
+     * Tapping the reaction we already gave removes it, as in the official app. [key] can also be a custom reaction
+     * (see [reactionRequest]): any emoji or short text.
+     */
     fun toggleReaction(message: ChatMessage, key: String) {
-        val mine = message.reactions.any { it.mine && it.key == key }
-        launchApi { api -> api.react(message.threadKind, message.threadId, message.id, if (mine) null else key) }
+        val request = reactionRequest(message, key)
+        if (request.reaction.isEmpty()) return
+        val mine = isMyReaction(message, request)
+        launchApi { api ->
+            api.react(message.threadKind, message.threadId, message.id, if (mine) null else request.reaction, custom = request.custom && !mine)
+        }
     }
 
     fun recall(message: ChatMessage) = launchApi { api ->
@@ -1467,14 +1490,55 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (threads.isNotEmpty()) syncShortcutsAsync(threads)
         if (status.state == "ready") flushOutbox()
+        if (status.isLoggedIn && _labels.value.enabled) viewModelScope.launch { loadLabels(api) }
         _state.value.chat?.let { chat ->
             val res = api.messages(chat.kind, chat.id, PAGE_SIZE)
             updateChat(chat.ref) { it.copy(messages = merge(it.messages, res.messages), loading = false) }
         }
     }
 
+    fun setLabelsEnabled(on: Boolean) {
+        if (_labels.value.enabled == on) return
+        _labels.value = LabelsState(enabled = on)
+        if (on) client?.let { api -> viewModelScope.launch { loadLabels(api) } }
+    }
+
+    private suspend fun loadLabels(api: ApiClient) {
+        val res = try {
+            api.labels()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return
+        }
+        _labels.update { if (it.enabled) it.copy(labels = res.labels) else it }
+    }
+
+    /** Shows [next] at once, sends it to Zalo, and falls back to Zalo's list if that fails. */
+    fun saveLabels(next: List<ChatLabel>) {
+        val api = client ?: return
+        if (!_labels.value.enabled) return
+        _labels.update { it.copy(labels = next) }
+        labelSavesInFlight++
+        viewModelScope.launch {
+            try {
+                val res = api.putLabels(next)
+                _labels.update { if (it.enabled) it.copy(labels = res.labels) else it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: "Could not save labels") }
+                loadLabels(api)
+            } finally {
+                labelSavesInFlight--
+            }
+        }
+    }
+
     private suspend fun onEvent(api: ApiClient, event: ServerEvent) {
         when (event) {
+            // Our own saves also send this; skip it while one is running so the list does not jump back.
+            is ServerEvent.LabelsChanged -> if (_labels.value.enabled && labelSavesInFlight == 0) loadLabels(api)
             is ServerEvent.Status -> {
                 val wasLoggedIn = _state.value.status?.isLoggedIn == true
                 val wasReady = _state.value.status?.state == "ready"

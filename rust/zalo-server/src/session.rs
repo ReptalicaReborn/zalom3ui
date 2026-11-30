@@ -33,7 +33,7 @@ use crate::store::{
     to_public_message, ChatStore, DeleteSync,
 };
 use crate::types::{
-    reaction_code, sanitize_remote_url, thread_key, AttachmentKind, BoardItem, ChatMessage,
+    reaction_code, reaction_code_for_emoji, MAX_CUSTOM_REACTION_CHARS, sanitize_remote_url, thread_key, AttachmentKind, BoardItem, ChatMessage,
     FoundUser, FriendRequest, GroupLinkInfo, GroupMember, MentionInfo, MessageSearchHit, Person,
     PollOptionView, PollView, PollVoter, SessionState, SessionStatus, StickerInfo, StoredMessage,
     ThreadInfo, ThreadKind, ThreadSummary, STICKER_IMAGE_URL,
@@ -353,6 +353,27 @@ pub struct ZaloSession {
     reconnect_wake: Notify,
     login: Arc<dyn ZaloLogin>,
     replay: ReplayHub,
+    /// Last labels fetched from Zalo (`None` until the app asks for them).
+    labels: labels::LabelsCache,
+}
+
+/// What to send to Zalo for a custom reaction: the standard reaction when the emoji is one of
+/// Zalo's own (so it shows the usual way), else the text itself, any emoji or a short text (see
+/// `zalo_proto::api::messaging::custom_reaction_type`).
+fn custom_reaction_code(icon: &str) -> Result<String, HttpError> {
+    let custom = icon.trim();
+    if let Some(code) = reaction_code_for_emoji(custom) {
+        return Ok(code.to_string());
+    }
+    if custom.is_empty() || custom.chars().any(char::is_control) {
+        return Err(HttpError::bad_request("A custom reaction needs an emoji or some text"));
+    }
+    if custom.chars().count() > MAX_CUSTOM_REACTION_CHARS {
+        return Err(HttpError::bad_request(format!(
+            "A custom reaction can have at most {MAX_CUSTOM_REACTION_CHARS} characters"
+        )));
+    }
+    Ok(custom.to_string())
 }
 
 impl ZaloSession {
@@ -395,6 +416,7 @@ impl ZaloSession {
             reconnect_wake: Notify::new(),
             login,
             replay,
+            labels: Default::default(),
         }
     }
 
@@ -3241,13 +3263,36 @@ impl ZaloSession {
         msg_id: &str,
         reaction: Option<&str>,
     ) -> Result<(), HttpError> {
-        let client = self.api()?;
-        let (msg, _raw) = self.require_message(kind, thread_id, msg_id)?;
         let code: &str = match reaction {
             None | Some("") => "",
             Some(key) => reaction_code(key)
                 .ok_or_else(|| HttpError::bad_request(format!("Unknown reaction: {key}")))?,
         };
+        self.send_reaction(kind, thread_id, msg_id, code).await
+    }
+
+    /// Reacts with any emoji or short text (a "custom reaction"); see [`custom_reaction_code`].
+    pub async fn set_custom_reaction(
+        &self,
+        kind: ThreadKind,
+        thread_id: &str,
+        msg_id: &str,
+        icon: &str,
+    ) -> Result<(), HttpError> {
+        let code = custom_reaction_code(icon)?;
+        self.send_reaction(kind, thread_id, msg_id, &code).await
+    }
+
+    /// Sends `code` (empty removes our reaction) and applies it to the stored message at once.
+    async fn send_reaction(
+        &self,
+        kind: ThreadKind,
+        thread_id: &str,
+        msg_id: &str,
+        code: &str,
+    ) -> Result<(), HttpError> {
+        let client = self.api()?;
+        let (msg, _raw) = self.require_message(kind, thread_id, msg_id)?;
         client
             .add_reaction(
                 code,
@@ -5067,6 +5112,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+pub mod labels;
 
 #[cfg(test)]
 mod reconnect_tests;

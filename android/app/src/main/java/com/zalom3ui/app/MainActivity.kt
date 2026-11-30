@@ -217,8 +217,10 @@ class MainActivity : ComponentActivity() {
         val kind = intent?.getStringExtra(EXTRA_KIND) ?: return
         val id = intent.getStringExtra(EXTRA_ID) ?: return
         intent.removeExtra(EXTRA_KIND)
+        val msgId = intent.getStringExtra(EXTRA_MSG)
         intent.removeExtra(EXTRA_ID)
-        viewModel.requestOpen(ThreadRef(kind, id))
+        intent.removeExtra(EXTRA_MSG)
+        viewModel.requestOpen(ThreadRef(kind, id), msgId)
     }
 
     /** Content shared into Zalỏ from another app via the Android share sheet (including Direct Share targets). */
@@ -291,16 +293,23 @@ class MainActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_KIND = "open_kind"
         private const val EXTRA_ID = "open_id"
+        private const val EXTRA_MSG = "open_msg"
         private const val NOTIFICATION_ASK_DELAY_MS = 400L
         private const val NOTIFICATION_ASK_FALLBACK_MS = 2_500L
         private const val KEY_LOCKED = "app_lock_locked"
         private const val KEY_LAST_BG_MS = "app_lock_last_bg_ms"
 
-        fun openChatIntent(context: Context, ref: ThreadRef): Intent =
+        /** [msgId] (a reminder) opens the chat scrolled to that message. */
+        fun openChatIntent(context: Context, ref: ThreadRef, msgId: String? = null): Intent =
             Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(EXTRA_KIND, ref.kind)
                 .putExtra(EXTRA_ID, ref.id)
+                .putExtra(EXTRA_MSG, msgId)
+
+        /** What a home-screen widget row adds to an [openChatIntent] template to name its chat. */
+        fun openChatFillIn(ref: ThreadRef): Intent =
+            Intent().putExtra(EXTRA_KIND, ref.kind).putExtra(EXTRA_ID, ref.id)
 
         // Same scrims androidx uses by default for 3-button navigation.
         private val LIGHT_SCRIM = Color.argb(0xe6, 0xFF, 0xFF, 0xFF)

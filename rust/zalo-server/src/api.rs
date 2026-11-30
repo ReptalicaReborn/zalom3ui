@@ -74,6 +74,8 @@ macro_rules! with_api_methods {
             remove_unread_mark(thread_id: &'a str, thread_type: ThreadType) -> Value;
             set_pinned_conversations(pinned: bool, thread_ids: &'a [String], thread_type: ThreadType) -> Value;
             get_pin_conversations() -> Value;
+            get_labels() -> Value;
+            update_labels(label_data: &'a [Value], version: i64) -> Value;
             set_mute(action: MuteAction, duration: MuteDuration, thread_id: &'a str, thread_type: ThreadType) -> Value;
             get_mute() -> Value;
             delete_chat(last_message: &'a LastMessageInfo, thread_id: &'a str, thread_type: ThreadType) -> Value;

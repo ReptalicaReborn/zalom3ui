@@ -25,6 +25,22 @@ object ZaloCore : CoreNatives {
     @Volatile
     private var started = false
 
+    /** Set while a backup or restore has the core stopped, so nothing restarts it and writes to the files meanwhile. */
+    @Volatile
+    private var held = false
+
+    /** Stops the core (flushing its store) and keeps it stopped until [release]. */
+    @Synchronized
+    fun hold() {
+        shutdown()
+        held = true
+    }
+
+    /** Lets [ensureStarted] start the core again. */
+    fun release() {
+        held = false
+    }
+
     /** The core is running in this process (without starting it, unlike [ensureStarted]). */
     val isStarted: Boolean get() = started
 
@@ -35,6 +51,7 @@ object ZaloCore : CoreNatives {
     @Synchronized
     fun ensureStarted(context: Context): Boolean {
         if (started) return true
+        if (held) return false
         val app = context.applicationContext ?: context
         return try {
             val dataDir = File(app.filesDir, "zalo").apply { mkdirs() }

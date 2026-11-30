@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Campaign
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.Sell
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Visibility
@@ -134,6 +136,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.zalom3ui.app.R
 import com.zalom3ui.app.data.MessageSearchHit
+import com.zalom3ui.app.data.filterByLabel
 import com.zalom3ui.app.data.MuteOption
 import com.zalom3ui.app.data.SessionStatus
 import com.zalom3ui.app.data.ThreadSummary
@@ -168,6 +171,8 @@ class ThreadListActions(
     val onJoinGroupLink: (String) -> Unit = {},
     /** Opens the saved messages list; only offered while Settings → Extras → Saved messages is on. */
     val onSavedMessages: () -> Unit = {},
+    /** Moves a chat from "Message requests" to the main list ("Move to main list" in the long-press sheet). */
+    val onMoveRequestToMain: (ThreadSummary) -> Unit = {},
 )
 
 /** Filter modes shown in the chat list's connected pill bar. */
@@ -276,7 +281,7 @@ internal fun findHighlightRanges(text: String, query: String): List<IntRange> {
     return ranges
 }
 
-private enum class RowAction { PIN, UNPIN, MUTE, UNMUTE, READ, UNREAD, DELETE, HIDE_OFFICIAL, HIDE_CHAT, UNHIDE_CHAT }
+private enum class RowAction { PIN, UNPIN, MUTE, UNMUTE, READ, UNREAD, DELETE, HIDE_OFFICIAL, HIDE_CHAT, UNHIDE_CHAT, LABELS, MOVE_TO_MAIN }
 
 /**
  * The chat list. It takes only the parts of [UiState] it shows, so it skips recomposing when anything else changes;
@@ -304,13 +309,22 @@ fun ThreadListScreen(
     hideOfficialAccounts: Boolean = false,
     /** Thread keys hidden by hand; shown behind the same row as hidden Official Accounts. */
     hiddenChats: Set<String> = emptySet(),
+    /** Chats that are message requests (strangers); they sit behind a "Message requests (N)" row. Empty = feature off. */
+    requestKeys: Set<String> = emptySet(),
+    /** VIP chats get a small star. */
+    vipKeys: Set<String> = emptySet(),
 ) {
+    var showRequests by rememberSaveable { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(ChatFilter.ALL) }
     var sheetFor by remember { mutableStateOf<ThreadSummary?>(null) }
     var muteFor by remember { mutableStateOf<ThreadSummary?>(null) }
     var deleteFor by remember { mutableStateOf<ThreadSummary?>(null) }
+    // Zalo labels (Settings → Extras → Labels); empty while that is off.
+    val labelsUi = LocalChatLabels.current
+    var labelFilter by rememberSaveable { mutableStateOf<Long?>(null) }
+    var labelsFor by remember { mutableStateOf<ThreadSummary?>(null) }
     var showJoinGroupDialog by rememberSaveable { mutableStateOf(false) }
     val closeSearch: () -> Unit = {
         searching = false
@@ -318,6 +332,7 @@ fun ThreadListScreen(
     }
     BackHandler(enabled = searching) { closeSearch() }
     BackHandler(enabled = !searching && filter == ChatFilter.OFFICIAL) { filter = ChatFilter.ALL }
+    BackHandler(enabled = !searching && showRequests) { showRequests = false }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val latestOnSearchMessages by rememberUpdatedState(actions.onSearchMessages)
@@ -328,8 +343,18 @@ fun ThreadListScreen(
         latestOnSearchMessages(if (searching) query else "")
     }
     // The chat list shows conversations; contacts you never talked to are under search and "New chat".
-    val chats = remember(threads, drafts) {
+    val allChats = remember(threads, drafts) {
         threads.filter { it.lastMessage != null || it.pinned || it.unread > 0 || !drafts[it.ref.key].isNullOrBlank() }
+    }
+    // Message requests are either the whole list (row opened) or left out of it; search still finds them.
+    val requestCount = remember(allChats, requestKeys) { allChats.count { it.key in requestKeys } }
+    val inRequests = showRequests && requestCount > 0
+    val chats = remember(allChats, requestKeys, inRequests, searching) {
+        when {
+            requestKeys.isEmpty() || searching -> allChats
+            inRequests -> allChats.filter { it.key in requestKeys }
+            else -> allChats.filterNot { it.key in requestKeys }
+        }
     }
     val unreadChatCount = remember(chats, hideOfficialAccounts, hiddenChats) {
         chats.count { it.unread > 0 && !isChatHidden(it, hideOfficialAccounts, hiddenChats) }
@@ -339,15 +364,21 @@ fun ThreadListScreen(
     }
     // If nothing is hidden any more while the hidden-chats list is open, fall back to all chats.
     val activeFilter = if (filter == ChatFilter.OFFICIAL && officialCount == 0) ChatFilter.ALL else filter
-    val visibleChats = remember(chats, activeFilter, searching, hideOfficialAccounts, hiddenChats) {
-        if (searching) chats else chatsForFilter(chats, activeFilter, hideOfficialAccounts, hiddenChats)
+    val visibleChats = remember(chats, activeFilter, searching, hideOfficialAccounts, hiddenChats, labelsUi.labels, labelFilter) {
+        if (searching) chats else filterByLabel(chatsForFilter(chats, activeFilter, hideOfficialAccounts, hiddenChats), labelsUi.labels, labelFilter)
     }
     val (pinnedChats, otherChats) = remember(visibleChats) {
         visibleChats.partition { it.pinned }
     }
     val folded = foldForSearch(query.trim())
-    val matches = remember(threads, folded) {
-        if (folded.isEmpty()) emptyList() else threads.filter { foldForSearch(it.name).contains(folded) }
+    // Private chat notes (Settings → Extras) are searched too.
+    ChatNotes.init(LocalContext.current)
+    val notesOn by ChatNotes.enabled.collectAsState()
+    val chatNotes by ChatNotes.notes.collectAsState()
+    val matches = remember(threads, folded, notesOn, chatNotes) {
+        if (folded.isEmpty()) emptyList() else threads.filter {
+            foldForSearch(it.name).contains(folded) || (notesOn && ChatNotesLogic.matches(chatNotes[it.ref.key], folded))
+        }
     }
 
     val onRowAction: (ThreadSummary, RowAction) -> Unit = { thread, action ->
@@ -363,6 +394,8 @@ fun ThreadListScreen(
             RowAction.HIDE_OFFICIAL -> actions.onHideOfficialAccounts()
             RowAction.HIDE_CHAT -> actions.onHideChat(thread)
             RowAction.UNHIDE_CHAT -> actions.onUnhideChat(thread)
+            RowAction.LABELS -> labelsFor = thread
+            RowAction.MOVE_TO_MAIN -> actions.onMoveRequestToMain(thread)
         }
     }
 
@@ -535,6 +568,20 @@ fun ThreadListScreen(
                         )
                     }
                 }
+                if (!searching && labelsUi.labels.isNotEmpty()) {
+                    item(key = "label-chips", contentType = "label-chips") {
+                        LabelChipsRow(labelsUi.labels, labelFilter) { labelFilter = it }
+                    }
+                }
+                if (!searching && requestCount > 0) {
+                    item(key = "requests-row", contentType = "official-row") {
+                        OfficialAccountsRow(
+                            text = "Message requests ($requestCount)",
+                            hint = if (inRequests) "Back to all chats" else "People who are not your friends",
+                            onClick = { showRequests = !inRequests },
+                        )
+                    }
+                }
                 if (!searching && officialCount > 0 && activeFilter == ChatFilter.OFFICIAL) {
                     item(key = "official-back", contentType = "official-row") {
                         OfficialAccountsRow(
@@ -548,7 +595,8 @@ fun ThreadListScreen(
                     item(key = "empty", contentType = "empty") { EmptyChats() }
                 } else if (visibleChats.isEmpty()) {
                     item(key = "empty-filtered", contentType = "empty") {
-                        val (title, subtitle) = when (activeFilter) {
+                        val inLabel = labelFilter != null && activeFilter == ChatFilter.ALL
+                        val (title, subtitle) = if (inLabel) "No chats with this label" to "Long-press a chat and choose Labels to add it." else when (activeFilter) {
                             ChatFilter.OFFICIAL -> "No hidden chats" to "Chats you hide appear here."
                             ChatFilter.UNREAD -> "All caught up" to "No unread conversations right now."
                             ChatFilter.GROUPS -> "No group chats" to "Group conversations you join or create appear here."
@@ -557,8 +605,8 @@ fun ThreadListScreen(
                         EmptyChats(
                             title = title,
                             subtitle = subtitle,
-                            actionLabel = if (activeFilter != ChatFilter.ALL) "View all chats" else null,
-                            onAction = if (activeFilter != ChatFilter.ALL) ({ filter = ChatFilter.ALL }) else null,
+                            actionLabel = if (activeFilter != ChatFilter.ALL || inLabel) "View all chats" else null,
+                            onAction = if (activeFilter != ChatFilter.ALL || inLabel) ({ filter = ChatFilter.ALL; labelFilter = null }) else null,
                         )
                     }
                     if (officialCount > 0 && activeFilter == ChatFilter.ALL) {
@@ -579,6 +627,7 @@ fun ThreadListScreen(
                                 selected = thread.key == selectedKey,
                                 typing = typing[thread.key],
                                 draft = drafts[thread.ref.key],
+                                vip = thread.key in vipKeys,
                                 swipeEnabled = true,
                                 onClick = { actions.onOpen(thread) },
                                 onLongClick = { sheetFor = thread },
@@ -593,6 +642,7 @@ fun ThreadListScreen(
                             selected = thread.key == selectedKey,
                             typing = typing[thread.key],
                             draft = drafts[thread.ref.key],
+                            vip = thread.key in vipKeys,
                             swipeEnabled = true,
                             onClick = { actions.onOpen(thread) },
                             onLongClick = { sheetFor = thread },
@@ -628,10 +678,13 @@ fun ThreadListScreen(
             thread = thread,
             hidden = isChatHidden(thread, hideOfficialAccounts, hiddenChats) ||
                 (activeFilter == ChatFilter.OFFICIAL && thread.isOfficialAccount && !isOfficialShownOverride(hiddenChats, thread.key)),
+            showLabels = labelsUi.enabled,
+            isRequest = thread.key in requestKeys,
             onDismiss = { sheetFor = null },
             onAction = { onRowAction(thread, it) },
         )
     }
+    labelsFor?.let { thread -> LabelAssignSheet(thread.ref, labelsUi) { labelsFor = null } }
     muteFor?.let { thread ->
         MuteDialog(
             onDismiss = { muteFor = null },
@@ -895,6 +948,8 @@ private fun ConversationRow(
     selected: Boolean = false,
     typing: TypingInfo?,
     draft: String? = null,
+    /** Shows a small star: a VIP chat (always notifies). */
+    vip: Boolean = false,
     swipeEnabled: Boolean = true,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -1086,6 +1141,7 @@ private fun ConversationRow(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
+                            LabelDots(LocalChatLabels.current.byThread[thread.key].orEmpty())
                             if (thread.isMuted) {
                                 Spacer(Modifier.width(4.dp))
                                 Icon(
@@ -1110,8 +1166,17 @@ private fun ConversationRow(
                                     color = if (unread) colors.primary else colors.onSurfaceVariant,
                                 )
                             }
-                            if (thread.pinned) {
+                            if (vip) {
                                 if (last != null) Spacer(Modifier.width(4.dp))
+                                Icon(
+                                    Icons.Filled.Star,
+                                    contentDescription = "VIP",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = colors.tertiary,
+                                )
+                            }
+                            if (thread.pinned) {
+                                if (last != null || vip) Spacer(Modifier.width(4.dp))
                                 Icon(
                                     Icons.Outlined.PushPin,
                                     contentDescription = "Pinned",
@@ -1331,6 +1396,8 @@ private fun MessageSearchHitRow(
 private fun ThreadActionsSheet(
     thread: ThreadSummary,
     hidden: Boolean,
+    showLabels: Boolean,
+    isRequest: Boolean = false,
     onDismiss: () -> Unit,
     onAction: (RowAction) -> Unit,
 ) {
@@ -1386,6 +1453,9 @@ private fun ThreadActionsSheet(
                 icon = if (thread.pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
                 onClick = { onAction(if (thread.pinned) RowAction.UNPIN else RowAction.PIN) },
             )
+            if (showLabels) {
+                SheetActionRow(label = "Labels", icon = Icons.Outlined.Sell, onClick = { onAction(RowAction.LABELS) })
+            }
             if (thread.isMuted) {
                 SheetActionRow(
                     label = "Unmute",
@@ -1417,6 +1487,13 @@ private fun ThreadActionsSheet(
                     label = "Hide official accounts",
                     icon = Icons.Outlined.VisibilityOff,
                     onClick = { onAction(RowAction.HIDE_OFFICIAL) },
+                )
+            }
+            if (isRequest) {
+                SheetActionRow(
+                    label = "Move to main list",
+                    icon = Icons.Outlined.MarkChatUnread,
+                    onClick = { onAction(RowAction.MOVE_TO_MAIN) },
                 )
             }
             if (hidden) {

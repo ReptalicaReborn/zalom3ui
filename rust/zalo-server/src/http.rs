@@ -128,6 +128,7 @@ pub fn build_app(config: Arc<Config>, session: Arc<ZaloSession>, network_facing:
         .route("/api/threads/{kind}/{id}/info", get(get_thread_info))
         .route("/api/threads/{kind}/{id}/read", post(post_mark_read))
         .route("/api/threads/{kind}/{id}/unread", post(post_mark_unread))
+        .route("/api/labels", get(get_labels).put(put_labels))
         .route("/api/threads/{kind}/{id}/pin", put(put_pin))
         .route("/api/threads/{kind}/{id}/mute", put(put_mute))
         .route("/api/threads/{kind}/{id}/typing", post(post_typing))
@@ -661,6 +662,16 @@ async fn post_mark_unread(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn get_labels(State(state): State<AppState>) -> ApiResult<impl IntoResponse> {
+    Ok(Json(state.session.get_labels().await?))
+}
+
+/// `{ "labels": [...], "version": n? }`: replaces the whole label list.
+async fn put_labels(State(state): State<AppState>, body: Bytes) -> ApiResult<impl IntoResponse> {
+    let (labels, version) = crate::session::labels::parse_put_body(&body)?;
+    Ok(Json(state.session.put_labels(labels, version).await?))
+}
+
 async fn put_pin(
     State(state): State<AppState>,
     AxumPath((kind, id)): AxumPath<(String, String)>,
@@ -1006,10 +1017,12 @@ async fn put_reaction(
         Some(Value::String(s)) => Some(s.as_str()),
         _ => return Err(HttpError::bad_request("reaction must be a string or null")),
     };
-    state
-        .session
-        .set_reaction(kind, &id, &msg_id, reaction)
-        .await?;
+    // `"custom": true`: the reaction is any emoji or short text, not one of Zalo's keys.
+    let custom = val.get("custom").and_then(Value::as_bool).unwrap_or(false);
+    match reaction {
+        Some(icon) if custom => state.session.set_custom_reaction(kind, &id, &msg_id, icon).await?,
+        _ => state.session.set_reaction(kind, &id, &msg_id, reaction).await?,
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
