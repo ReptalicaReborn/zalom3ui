@@ -21,6 +21,7 @@ fun ExtrasSettings(onOpenSavedMessages: () -> Unit = {}) {
         add("Privacy" to privacyExtrasItems())
         add("Hide on screen" to screenPrivacyExtrasItems())
         add("Messages" to messageExtrasItems(onOpenSavedMessages))
+        add("Quick replies" to quickReplyExtrasItems())
         add("Translation" to translationExtrasItems())
         add("Alerts" to alertExtrasItems())
         add("Stickers" to stickerExtrasItems())
