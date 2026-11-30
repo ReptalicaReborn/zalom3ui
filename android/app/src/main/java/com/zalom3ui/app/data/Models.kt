@@ -217,8 +217,13 @@ data class Mention(
 data class ReactionSummary(
     val key: String,
     val emoji: String,
+    /** Every tap of this reaction from everyone: Zalo lets a person give the same one again and again. */
     val count: Int,
     val mine: Boolean = false,
+    /** How many different people gave it (0 from an older core, which only sends [count]). */
+    val people: Int = 0,
+    /** How many times I gave it. */
+    val mineCount: Int = 0,
 )
 
 /** Mirrors `ChatMessage` in the server's src/store.ts. */

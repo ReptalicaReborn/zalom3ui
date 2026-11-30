@@ -459,14 +459,44 @@ pub struct MentionInfo {
 }
 
 /// Aggregated reaction count shown on `ChatMessage`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionInfo {
     pub key: String,
     pub emoji: String,
+    /// Every tap of this reaction, from everyone (one person can give the same one many times).
     pub count: usize,
     #[serde(default)]
     pub mine: bool,
+    /// How many different people gave it. Older stores and clients only know `count`.
+    #[serde(default)]
+    pub people: usize,
+    /// How many times I gave it.
+    #[serde(default)]
+    pub mine_count: usize,
+}
+
+/// One person's reactions on a message: reaction code -> how many times they gave it. Zalo lets a
+/// person give several different reactions and repeat the same one, so each tap adds one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct PersonReactions(pub BTreeMap<String, u32>);
+
+impl<'de> Deserialize<'de> for PersonReactions {
+    /// Reads the old format too, where a person had a single reaction code (a plain string).
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Old(String),
+            New(BTreeMap<String, u32>),
+        }
+        Ok(match Wire::deserialize(d)? {
+            Wire::Old(code) if code.is_empty() => PersonReactions::default(),
+            Wire::Old(code) => PersonReactions(BTreeMap::from([(code, 1)])),
+            Wire::New(map) => PersonReactions(map),
+        })
+    }
 }
 
 /// Alias matching the TypeScript / Kotlin `ReactionSummary` name.
@@ -705,9 +735,13 @@ pub struct StoredMessage {
     pub recalled_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recalled_attachment: Option<Attachment>,
-    /// Latest Zalo reaction code per user id.
+    /// Every reaction per user id (older stores hold one code per user; see [`PersonReactions`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reactions: Option<BTreeMap<String, String>>,
+    pub reactions: Option<BTreeMap<String, PersonReactions>>,
+    /// Ids of the reaction records already counted, newest last, so a replay of old reactions
+    /// (or a second delivery) is not counted twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reaction_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_to: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1354,16 +1354,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Tapping the reaction we already gave removes it, as in the official app. [key] can also be a custom reaction
-     * (see [reactionRequest]): any emoji or short text.
+     * Every tap adds a reaction, as in the official app: a different one, or the same one again (the count goes up).
+     * [key] can also be a custom reaction (see [reactionRequest]): any emoji or short text.
      */
-    fun toggleReaction(message: ChatMessage, key: String) {
+    fun react(message: ChatMessage, key: String) {
         val request = reactionRequest(message, key)
         if (request.reaction.isEmpty()) return
-        val mine = isMyReaction(message, request)
         launchApi { api ->
-            api.react(message.threadKind, message.threadId, message.id, if (mine) null else request.reaction, custom = request.custom && !mine)
+            api.react(message.threadKind, message.threadId, message.id, request.reaction, custom = request.custom)
         }
+    }
+
+    /** Takes back all of my reactions on the message. */
+    fun removeMyReactions(message: ChatMessage) = launchApi { api ->
+        api.react(message.threadKind, message.threadId, message.id, null)
     }
 
     fun recall(message: ChatMessage) = launchApi { api ->

@@ -83,7 +83,7 @@ async fn reacting_calls_add_reaction_and_updates_the_message_immediately() {
     let updated = of_type(&events, "message_updated");
     assert_eq!(
         updated.last().unwrap()["message"]["reactions"],
-        json!([{ "key": "heart", "emoji": "❤️", "count": 1, "mine": true }])
+        json!([{ "key": "heart", "emoji": "❤️", "count": 1, "mine": true, "people": 1, "mineCount": 1 }])
     );
 
     r.session
@@ -403,7 +403,9 @@ async fn group_mentions_are_passed_through_reactions_and_receipts_from_the_liste
             key: "haha".into(),
             emoji: "😆".into(),
             count: 1,
-            mine: false
+            mine: false,
+            people: 1,
+            mine_count: 0,
         }]
     );
     assert_eq!(m.status, Some(MessageStatus::Seen));
@@ -1040,7 +1042,7 @@ async fn custom_reactions_send_any_emoji_or_short_text() {
     let events = r.drain_events();
     assert_eq!(
         of_type(&events, "message_updated").last().unwrap()["message"]["reactions"],
-        json!([{ "key": "🥳", "emoji": "🥳", "count": 1, "mine": true }])
+        json!([{ "key": "🥳", "emoji": "🥳", "count": 1, "mine": true, "people": 1, "mineCount": 1 }])
     );
 
     // A standard emoji goes out as Zalo's own reaction, with or without the variation selector.
@@ -1066,4 +1068,106 @@ async fn custom_reactions_send_any_emoji_or_short_text() {
         .set_reaction(ThreadKind::User, "100", "1", Some("🥳"))
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn several_taps_and_reactions_from_one_person_all_count() {
+    let mut r = rig();
+    r.ingest(incoming("1", 1000, json!({}), false)).await;
+    r.drain_events();
+    let record = |id: &str, uid: &str, icon: &str, own: bool| {
+        json!({ "isSelf": own, "data": { "actionId": id, "uidFrom": uid,
+            "content": { "rMsg": [{ "gMsgID": "1" }], "rIcon": icon } } })
+    };
+    r.session
+        .testing_dispatch(WsEvent::Reactions {
+            thread_type: ThreadType::User,
+            reactions: vec![
+                record("a1", "100", "/-heart", false),
+                record("a2", "100", "/-heart", false),
+                record("a3", "100", ":>", false),
+            ],
+            is_old: false,
+        })
+        .await;
+    let events = r.drain_events();
+    let reactions = of_type(&events, "message_updated").last().unwrap()["message"]["reactions"].clone();
+    assert_eq!(
+        reactions,
+        json!([
+            { "key": "heart", "emoji": "❤️", "count": 2, "mine": false, "people": 1, "mineCount": 0 },
+            { "key": "haha", "emoji": "😆", "count": 1, "mine": false, "people": 1, "mineCount": 0 },
+        ])
+    );
+
+    // The same records again (a replay of old reactions on reconnect) change nothing.
+    r.session
+        .testing_dispatch(WsEvent::Reactions {
+            thread_type: ThreadType::User,
+            reactions: vec![record("a1", "100", "/-heart", false), record("a3", "100", ":>", false)],
+            is_old: true,
+        })
+        .await;
+    assert!(of_type(&r.drain_events(), "message_updated").is_empty());
+
+    // A removal record clears that person's reactions only.
+    r.session
+        .testing_dispatch(WsEvent::Reactions {
+            thread_type: ThreadType::User,
+            reactions: vec![record("a4", "100", "", false)],
+            is_old: false,
+        })
+        .await;
+    let events = r.drain_events();
+    assert_eq!(
+        of_type(&events, "message_updated").last().unwrap()["message"]["reactions"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn my_tap_is_not_counted_again_when_zalo_echoes_it() {
+    let mut r = rig();
+    r.ingest(incoming("1", 1000, json!({}), false)).await;
+    r.drain_events();
+    for _ in 0..2 {
+        r.session
+            .set_reaction(ThreadKind::User, "100", "1", Some("heart"))
+            .await
+            .unwrap();
+    }
+    let events = r.drain_events();
+    let last = of_type(&events, "message_updated").last().unwrap()["message"]["reactions"][0].clone();
+    assert_eq!((last["count"].as_u64(), last["mineCount"].as_u64()), (Some(2), Some(2)));
+
+    // Both taps come back as my own records, live or in a replay: still two.
+    let echo = |id: &str| {
+        json!({ "isSelf": true, "data": { "actionId": id, "uidFrom": "me",
+            "content": { "rMsg": [{ "gMsgID": "1" }], "rIcon": "/-heart" } } })
+    };
+    r.session
+        .testing_dispatch(WsEvent::Reactions {
+            thread_type: ThreadType::User,
+            reactions: vec![echo("e1"), echo("e2")],
+            is_old: false,
+        })
+        .await;
+    r.session
+        .testing_dispatch(WsEvent::Reactions {
+            thread_type: ThreadType::User,
+            reactions: vec![echo("e1"), echo("e2")],
+            is_old: true,
+        })
+        .await;
+    assert!(of_type(&r.drain_events(), "message_updated").is_empty());
+    let m = r.store.get_messages(ThreadKind::User, "100", None, None).remove(0);
+    assert_eq!(m.reactions[0].count, 2);
+
+    // Removing sends the empty icon and clears all of mine.
+    r.session
+        .set_reaction(ThreadKind::User, "100", "1", None)
+        .await
+        .unwrap();
+    let m = r.store.get_messages(ThreadKind::User, "100", None, None).remove(0);
+    assert!(m.reactions.is_empty());
 }

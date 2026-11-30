@@ -1841,6 +1841,15 @@ impl ZaloSession {
             .get("rIcon")
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        // Each record is one tap (or a removal, with an empty icon). Its id tells a replay of a
+        // record we already counted from a new one.
+        let own = r.get("isSelf").and_then(|v| v.as_bool()).unwrap_or(false);
+        let ts = data.get("ts").map(val_to_string).unwrap_or_default();
+        let record_id = match data.get("actionId").map(val_to_string) {
+            Some(id) if !id.is_empty() => Some(id),
+            _ if !ts.is_empty() => Some(format!("{ts}:{uid_from}:{r_icon}")),
+            _ => None,
+        };
         if let Some(arr) = content.get("rMsg").and_then(|v| v.as_array()) {
             for target in arr {
                 let g_msg_id = target
@@ -1849,7 +1858,14 @@ impl ZaloSession {
                     .map(val_to_string)
                     .unwrap_or_default();
                 if !g_msg_id.is_empty() {
-                    if let Some(updated) = self.store.apply_reaction(&g_msg_id, &uid_from, r_icon) {
+                    // The same record can hit several messages, so the id is per message.
+                    if let Some(updated) = self.store.apply_reaction_record(
+                        &g_msg_id,
+                        &uid_from,
+                        r_icon,
+                        record_id.as_deref(),
+                        own,
+                    ) {
                         changed.push(updated);
                     }
                 }
@@ -3306,7 +3322,7 @@ impl ZaloSession {
             .await
             .map_err(proto_to_http_error)?;
         let own = self.own_id().unwrap_or_default();
-        if let Some(updated) = self.store.apply_reaction(&msg.id, &own, code) {
+        if let Some(updated) = self.store.apply_own_reaction(&msg.id, &own, code) {
             self.broadcast_message_updated(&updated);
         }
         Ok(())
