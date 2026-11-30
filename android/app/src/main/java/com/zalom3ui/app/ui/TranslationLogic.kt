@@ -168,3 +168,27 @@ class TranslationCache(private val maxEntries: Int = 2000, private val maxChars:
         }
     }
 }
+
+/** One language-model download as Android's DownloadManager reports it (ML Kit downloads its models through it). */
+data class ModelDownloadRow(val soFar: Long, val total: Long, val waiting: Boolean)
+
+/** How far the running model downloads are: bytes so far, total bytes (-1 while unknown), and whether all are waiting. */
+data class ModelDownloadProgress(val soFar: Long, val total: Long, val waiting: Boolean) {
+    /** 0..1, or null while the total is unknown (an indeterminate bar). */
+    val fraction: Float? get() = if (total > 0) (soFar.toFloat() / total).coerceIn(0f, 1f) else null
+
+    /** "12.3 of 29.8 MB", or "12.3 MB" while the total is unknown. */
+    fun label(): String {
+        val mb = { b: Long -> String.format(Locale.US, "%.1f", b / 1_048_576.0) }
+        return if (total > 0) "${mb(soFar)} of ${mb(total)} MB" else "${mb(soFar)} MB"
+    }
+
+    companion object {
+        /** The downloads together; null when there are none. One with an unknown total makes the total unknown. */
+        fun of(rows: List<ModelDownloadRow>): ModelDownloadProgress? {
+            if (rows.isEmpty()) return null
+            val total = if (rows.any { it.total <= 0 }) -1L else rows.sumOf { it.total }
+            return ModelDownloadProgress(rows.sumOf { it.soFar.coerceAtLeast(0) }, total, rows.all { it.waiting })
+        }
+    }
+}

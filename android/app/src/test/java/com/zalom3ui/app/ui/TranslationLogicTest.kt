@@ -138,4 +138,23 @@ class TranslationLogicTest {
         assertEquals(0, TranslationCache.fromJson("{not json").size())
         assertEquals(0, TranslationCache.fromJson(null).size())
     }
+
+    @Test
+    fun modelDownloadProgressAddsUpDownloads() {
+        assertNull(ModelDownloadProgress.of(emptyList()))
+        val two = ModelDownloadProgress.of(listOf(ModelDownloadRow(10_485_760, 31_457_280, false), ModelDownloadRow(0, 31_457_280, true)))!!
+        assertEquals(10_485_760L, two.soFar)
+        assertEquals(62_914_560L, two.total)
+        assertEquals(1f / 6f, two.fraction!!, 0.0001f)
+        assertEquals(false, two.waiting)
+        assertEquals("10.0 of 60.0 MB", two.label())
+        // One size unknown: the bar can't be filled honestly.
+        val unknown = ModelDownloadProgress.of(listOf(ModelDownloadRow(5_242_880, -1, false), ModelDownloadRow(0, 100, false)))!!
+        assertNull(unknown.fraction)
+        assertEquals("5.0 MB", unknown.label())
+        // All waiting (Wi-Fi only on mobile data).
+        assertEquals(true, ModelDownloadProgress.of(listOf(ModelDownloadRow(0, 100, true)))!!.waiting)
+        // Never above 100 %.
+        assertEquals(1f, ModelDownloadProgress(200, 100, false).fraction!!, 0f)
+    }
 }

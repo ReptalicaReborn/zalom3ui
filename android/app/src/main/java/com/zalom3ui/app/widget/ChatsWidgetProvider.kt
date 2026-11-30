@@ -15,6 +15,8 @@ import com.zalom3ui.app.data.ThreadRef
 class ChatsWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
         update(context, appWidgetManager, appWidgetIds)
+        // A newly placed widget: if the app is running, write its current chat list now instead of waiting.
+        WidgetSync.onWidgetsAdded(context)
     }
 
     companion object {

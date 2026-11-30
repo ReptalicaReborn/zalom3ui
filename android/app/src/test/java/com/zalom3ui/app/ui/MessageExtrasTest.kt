@@ -2,12 +2,10 @@ package com.zalom3ui.app.ui
 
 import com.zalom3ui.app.data.Attachment
 import com.zalom3ui.app.data.ChatMessage
-import com.zalom3ui.app.data.ReactionSummary
 import com.zalom3ui.app.data.SavedMessage
 import com.zalom3ui.app.data.SavedStore
 import com.zalom3ui.app.data.canDoubleTapReact
 import com.zalom3ui.app.data.groupSavedByChat
-import com.zalom3ui.app.data.hasMyHeart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -94,18 +92,6 @@ class MessageExtrasTest {
         val groups = groupSavedByChat(store.items)
         assertEquals(listOf("A", "B"), groups.map { it.first })
         assertEquals(listOf("c", "a"), groups[0].second.map { it.id })
-    }
-
-    @Test
-    fun heartToggleDecision() {
-        val plain = msg("a")
-        val hearted = plain.copy(reactions = listOf(ReactionSummary("heart", "❤️", 1, mine = true)))
-        val othersHeart = plain.copy(reactions = listOf(ReactionSummary("heart", "❤️", 1, mine = false)))
-        val myLike = plain.copy(reactions = listOf(ReactionSummary("like", "👍", 1, mine = true)))
-        assertFalse(hasMyHeart(plain))
-        assertTrue(hasMyHeart(hearted))
-        assertFalse(hasMyHeart(othersHeart))
-        assertFalse(hasMyHeart(myLike))
     }
 
     @Test

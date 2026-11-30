@@ -1,5 +1,6 @@
 package com.zalom3ui.app.ui
 
+import android.app.DownloadManager
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
@@ -42,6 +43,7 @@ class PendingDownload(val message: ChatMessage, val from: String, val to: String
  * in their own preferences file and finished translations in a small capped cache, in memory and on disk.
  */
 object MessageTranslation {
+    private const val DOWNLOAD_POLL_MS = 500L
     private const val TAG = "MessageTranslation"
     private const val PREFS = "extras_translate"
     private const val KEY_ENABLED = "enabled"
@@ -81,6 +83,12 @@ object MessageTranslation {
         private set
     private var downloading by mutableStateOf<Set<String>>(emptySet())
 
+    /** The running model downloads, for a progress bar; null when none is running or Android doesn't say. */
+    var downloadProgress by mutableStateOf<ModelDownloadProgress?>(null)
+        private set
+
+    private var appContext: Context? = null
+
     /** Why translation cannot run on this phone, when it could not; shown in settings. */
     var unavailable by mutableStateOf<String?>(null)
         private set
@@ -93,6 +101,7 @@ object MessageTranslation {
         synchronized(lock) {
             if (prefs != null) return
             val app = context.applicationContext ?: context
+            appContext = app
             val p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             prefs = p
             _enabled.value = p.getBoolean(KEY_ENABLED, false)
@@ -192,6 +201,15 @@ object MessageTranslation {
 
     private suspend fun fetch(tags: List<String>, block: suspend () -> Unit): Boolean {
         downloading = downloading + tags
+        // ML Kit has no progress callback, but it downloads through Android's DownloadManager, which reports bytes.
+        val watcher = appContext?.let { app ->
+            scope.launch {
+                while (true) {
+                    downloadProgress = readModelDownloads(app)
+                    delay(DOWNLOAD_POLL_MS)
+                }
+            }
+        }
         return try {
             block()
             true
@@ -201,9 +219,38 @@ object MessageTranslation {
             Log.w(TAG, "model download failed", e)
             false
         } finally {
+            watcher?.cancel()
             downloading = downloading - tags.toSet()
+            if (downloading.isEmpty()) downloadProgress = null
             loadDownloaded()
         }
+    }
+
+    /** This app's unfinished downloads in DownloadManager (an app only sees its own); ML Kit's model downloads. */
+    private fun readModelDownloads(context: Context): ModelDownloadProgress? = try {
+        val manager = context.getSystemService(DownloadManager::class.java)
+        val query = DownloadManager.Query().setFilterByStatus(
+            DownloadManager.STATUS_PENDING or DownloadManager.STATUS_RUNNING or DownloadManager.STATUS_PAUSED,
+        )
+        val rows = ArrayList<ModelDownloadRow>()
+        manager?.query(query)?.use { c ->
+            val soFar = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+            val total = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+            val status = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
+            while (c.moveToNext()) {
+                rows += ModelDownloadRow(
+                    soFar = if (soFar >= 0) c.getLong(soFar) else 0L,
+                    total = if (total >= 0) c.getLong(total) else -1L,
+                    // Paused or not started: usually waiting for Wi-Fi (the "Wi-Fi only" setting).
+                    waiting = status >= 0 && c.getInt(status) != DownloadManager.STATUS_RUNNING,
+                )
+            }
+        }
+        ModelDownloadProgress.of(rows)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 
     fun clearSavedTranslations() {

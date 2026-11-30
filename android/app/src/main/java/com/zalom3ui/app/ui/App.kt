@@ -159,7 +159,8 @@ private fun AppNav(vm: AppViewModel) {
             onStartTyping = vm::notifyTyping,
             onLoadMembers = vm::loadMembers,
             onLoadEarlier = vm::loadEarlier,
-            onReact = vm::toggleReaction,
+            onReact = vm::react,
+            onRemoveReactions = vm::removeMyReactions,
             onRecall = { vm.recall(it) },
             onDelete = { vm.deleteForMe(it) },
             onForward = { msg ->

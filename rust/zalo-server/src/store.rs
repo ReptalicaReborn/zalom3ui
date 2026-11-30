@@ -19,7 +19,7 @@ use crate::log::create_dir_private;
 use crate::types::{
     is_local_device_uri, reaction_by_code, sanitize_remote_url, thread_key, Attachment,
     AttachmentKind, CallInfo, ChatMessage, MentionInfo, MessageSearchHit, MessageStatus, PollRef,
-    QuoteInfo, RawRef, ReactionInfo, SearchCache, StickerRef, StoredMessage, ThreadInfo,
+    PersonReactions, QuoteInfo, RawRef, ReactionInfo, SearchCache, StickerRef, StoredMessage, ThreadInfo,
     ThreadKind, ThreadSummary, STICKER_IMAGE_URL,
 };
 
@@ -29,6 +29,8 @@ pub const HISTORY_MESSAGES_PER_THREAD: usize = 2000;
 
 const META_FILE: &str = "meta.json";
 /// Most "deleted for me" message ids remembered per thread.
+/// Reaction record ids kept per message to recognise replays.
+const MAX_REACTION_IDS: usize = 200;
 const MAX_TOMBSTONES_PER_THREAD: usize = 1000;
 const THREADS_DIR: &str = "threads";
 const SAVE_DEBOUNCE: Duration = Duration::from_secs(2);
@@ -1458,6 +1460,7 @@ pub fn normalize_message(
         recalled_text: None,
         recalled_attachment: None,
         reactions: None,
+        reaction_ids: Vec::new(),
         delivered_to: None,
         seen_by: None,
         raw: Some(Box::new(RawRef {
@@ -1557,35 +1560,56 @@ pub fn normalize_message(
 
 // ---- Reaction summary & public message projection ----
 
+/// Adds one tap of `code` for `uid`; an empty code clears all of that user's reactions.
+fn add_reaction_tap(msg: &mut StoredMessage, uid: &str, code: &str) {
+    let reactions = msg.reactions.get_or_insert_with(BTreeMap::new);
+    if code.is_empty() {
+        reactions.remove(uid);
+    } else {
+        let n = reactions
+            .entry(uid.to_string())
+            .or_default()
+            .0
+            .entry(code.to_string())
+            .or_insert(0);
+        *n = n.saturating_add(1);
+    }
+}
+
 fn summarize_reactions(
-    reactions: Option<&BTreeMap<String, String>>,
+    reactions: Option<&BTreeMap<String, PersonReactions>>,
     own_id: Option<&str>,
 ) -> Vec<ReactionInfo> {
     let Some(map) = reactions else {
         return Vec::new();
     };
     let mut by_code: HashMap<&str, ReactionInfo> = HashMap::new();
-    for (uid, code) in map {
-        let entry = by_code.entry(code.as_str()).or_insert_with(|| {
-            if let Some(def) = reaction_by_code(code) {
-                ReactionInfo {
-                    key: def.key.to_string(),
-                    emoji: def.emoji.to_string(),
-                    count: 0,
-                    mine: false,
-                }
-            } else {
-                ReactionInfo {
-                    key: code.clone(),
-                    emoji: code.clone(),
-                    count: 0,
-                    mine: false,
-                }
+    for (uid, person) in map {
+        for (code, &taps) in &person.0 {
+            if taps == 0 {
+                continue;
             }
-        });
-        entry.count += 1;
-        if own_id == Some(uid.as_str()) {
-            entry.mine = true;
+            let entry = by_code.entry(code.as_str()).or_insert_with(|| {
+                if let Some(def) = reaction_by_code(code) {
+                    ReactionInfo {
+                        key: def.key.to_string(),
+                        emoji: def.emoji.to_string(),
+                        ..Default::default()
+                    }
+                } else {
+                    ReactionInfo {
+                        key: code.clone(),
+                        emoji: code.clone(),
+                        ..Default::default()
+                    }
+                }
+            });
+            entry.count += taps as usize;
+            entry.people += 1;
+            if own_id == Some(uid.as_str()) {
+                entry.mine = true;
+                entry.mine_count += taps as usize;
+            }
         }
     }
     let mut out: Vec<ReactionInfo> = by_code.into_values().collect();
@@ -1809,6 +1833,9 @@ struct StoreState {
     meta_dirty: bool,
     wipe: bool,
     pending_migration: Option<HashSet<String>>,
+    /// (message id, code) -> my reactions applied on tap whose echo from Zalo has not arrived yet,
+    /// so the echo is not counted a second time. Memory only.
+    pending_own_reactions: HashMap<(String, String), u32>,
 }
 
 impl StoreState {
@@ -2580,29 +2607,90 @@ impl ChatStore {
             .collect()
     }
 
-    /// Sets (or with an empty code, clears) one user's reaction on a message.
+    /// Adds one tap of `code` to a user's reactions on a message (a person can give several
+    /// different reactions and repeat the same one); an empty code clears all of that user's.
     pub fn apply_reaction(&self, msg_id: &str, uid: &str, code: &str) -> Option<StoredMessage> {
+        self.change_reactions(msg_id, |msg, _| {
+            add_reaction_tap(msg, uid, code);
+            true
+        })
+    }
+
+    /// Like [`Self::apply_reaction`] for my own tap, applied before Zalo echoes it back: the echo
+    /// (see [`Self::apply_reaction_record`]) is then recognised and not counted again.
+    pub fn apply_own_reaction(&self, msg_id: &str, uid: &str, code: &str) -> Option<StoredMessage> {
+        self.change_reactions(msg_id, |msg, pending| {
+            if !code.is_empty() {
+                *pending.entry((msg.id.clone(), code.to_string())).or_default() += 1;
+            }
+            add_reaction_tap(msg, uid, code);
+            true
+        })
+    }
+
+    /// Applies one reaction record from Zalo (live, echoed back, or an old-reactions replay).
+    /// `record_id` identifies the record, so one seen before is skipped; `own` marks a record
+    /// from me, whose tap may already be counted by [`Self::apply_own_reaction`].
+    pub fn apply_reaction_record(
+        &self,
+        msg_id: &str,
+        uid: &str,
+        code: &str,
+        record_id: Option<&str>,
+        own: bool,
+    ) -> Option<StoredMessage> {
+        self.change_reactions(msg_id, |msg, pending| {
+            if let Some(id) = record_id {
+                if msg.reaction_ids.iter().any(|i| i == id) {
+                    return false;
+                }
+                msg.reaction_ids.push(id.to_string());
+                if msg.reaction_ids.len() > MAX_REACTION_IDS {
+                    msg.reaction_ids.remove(0);
+                }
+            }
+            if own && !code.is_empty() {
+                let key = (msg.id.clone(), code.to_string());
+                if let Some(n) = pending.get_mut(&key) {
+                    *n -= 1;
+                    if *n == 0 {
+                        pending.remove(&key);
+                    }
+                    return false;
+                }
+            }
+            add_reaction_tap(msg, uid, code);
+            true
+        })
+    }
+
+    /// Runs `f` on the message; the message is returned when `f` says it changed what clients see.
+    /// It is saved either way (a record id may have been noted).
+    fn change_reactions(
+        &self,
+        msg_id: &str,
+        f: impl FnOnce(&mut StoredMessage, &mut HashMap<(String, String), u32>) -> bool,
+    ) -> Option<StoredMessage> {
         let has_paths = self.inner.paths.is_some();
         let updated = {
             let mut s = self.inner.state.write().ok()?;
             let key = s.index.get(msg_id)?.clone();
-            let msg = s
+            let mut pending = std::mem::take(&mut s.pending_own_reactions);
+            let result = s
                 .messages
-                .get_mut(&key)?
-                .iter_mut()
-                .find(|m| m.id == msg_id)?;
-            let reactions = msg.reactions.get_or_insert_with(BTreeMap::new);
-            if code.is_empty() {
-                reactions.remove(uid);
-            } else {
-                reactions.insert(uid.to_string(), code.to_string());
-            }
-            let cloned = msg.clone();
+                .get_mut(&key)
+                .and_then(|v| v.iter_mut().find(|m| m.id == msg_id))
+                .map(|msg| {
+                    let visible = f(msg, &mut pending);
+                    (visible, msg.clone())
+                });
+            s.pending_own_reactions = pending;
+            let (visible, cloned) = result?;
             s.mark_dirty(&key, has_paths);
-            cloned
+            visible.then_some(cloned)
         };
         self.schedule_save();
-        Some(updated)
+        updated
     }
 
     /// Marks a message as recalled (undo), clearing attachment, quote, mentions, and reactions.
@@ -3979,6 +4067,64 @@ mod tests {
         let nfd_hits = store.search_messages("Cha\u{0300}o", None);
         assert_eq!(nfd_hits.len(), 1);
         assert_eq!(nfd_hits[0].message.id, "1");
+    }
+
+    #[test]
+    fn one_person_can_give_several_reactions_and_repeat_them() {
+        let store = ChatStore::in_memory();
+        store.set_own_id(Some("me".into()));
+        store.add_message(make_msg("1", 1000, "100", "hi", false));
+        store.apply_reaction("1", "me", "/-heart");
+        store.apply_reaction("1", "me", "/-heart");
+        store.apply_reaction("1", "me", "/-heart");
+        store.apply_reaction("1", "me", ":>");
+        store.apply_reaction("1", "a", "/-heart");
+        let r = store.get_messages(ThreadKind::User, "100", None, None).remove(0).reactions;
+        assert_eq!(r.len(), 2);
+        assert_eq!((r[0].key.as_str(), r[0].count, r[0].people), ("heart", 4, 2));
+        assert_eq!((r[0].mine, r[0].mine_count), (true, 3));
+        assert_eq!((r[1].key.as_str(), r[1].count, r[1].people), ("haha", 1, 1));
+        assert_eq!(r[1].mine_count, 1);
+
+        // An empty code clears only that person's reactions.
+        store.apply_reaction("1", "me", "");
+        let r = store.get_messages(ThreadKind::User, "100", None, None).remove(0).reactions;
+        assert_eq!(r.len(), 1);
+        assert_eq!((r[0].count, r[0].mine, r[0].mine_count), (1, false, 0));
+    }
+
+    #[test]
+    fn reaction_records_are_counted_once_and_own_echoes_are_matched() {
+        let store = ChatStore::in_memory();
+        store.add_message(make_msg("1", 1000, "100", "hi", false));
+        assert!(store.apply_reaction_record("1", "a", "/-heart", Some("x"), false).is_some());
+        assert!(store.apply_reaction_record("1", "a", "/-heart", Some("x"), false).is_none());
+        assert!(store.apply_reaction_record("1", "a", "/-heart", Some("y"), false).is_some());
+        // No id: every record counts.
+        assert!(store.apply_reaction_record("1", "a", "/-heart", None, false).is_some());
+        assert_eq!(store.find_message("1").unwrap().reactions.unwrap()["a"].0["/-heart"], 3);
+
+        store.apply_own_reaction("1", "me", ":>");
+        assert!(store.apply_reaction_record("1", "me", ":>", Some("e"), true).is_none());
+        // Only one echo was pending; a second own record is a new tap (say, from another device).
+        assert!(store.apply_reaction_record("1", "me", ":>", Some("f"), true).is_some());
+        assert_eq!(store.find_message("1").unwrap().reactions.unwrap()["me"].0[":>"], 2);
+    }
+
+    #[test]
+    fn old_single_reaction_stores_load_and_new_ones_round_trip() {
+        let old = serde_json::json!({ "a": "/-heart", "b": ":>", "c": "" });
+        let map: BTreeMap<String, PersonReactions> = serde_json::from_value(old).unwrap();
+        assert_eq!(map["a"].0["/-heart"], 1);
+        assert_eq!(map["b"].0[":>"], 1);
+        assert!(map["c"].0.is_empty());
+        let m = summarize_reactions(Some(&map), Some("a"));
+        assert_eq!(m.len(), 2);
+        assert!(m.iter().any(|r| r.key == "heart" && r.mine && r.count == 1));
+
+        let new = serde_json::to_value(&map).unwrap();
+        assert_eq!(new["a"], serde_json::json!({ "/-heart": 1 }));
+        assert_eq!(serde_json::from_value::<BTreeMap<String, PersonReactions>>(new).unwrap(), map);
     }
 
     #[test]

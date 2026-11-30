@@ -1,6 +1,7 @@
 package com.zalom3ui.app.ui
 
 import com.zalom3ui.app.data.ChatMessage
+import com.zalom3ui.app.data.ReactionSummary
 
 /*
  * Custom reactions (Settings → Extras → Messages): react with any emoji or a short text, not only Zalo's own set.
@@ -31,9 +32,46 @@ fun reactionRequest(message: ChatMessage, key: String): ReactionRequest {
     return ReactionRequest(key, custom = existing != null && existing.key == existing.emoji)
 }
 
-/** Whether I already gave this reaction, so tapping it again removes it (as in the official app). */
-fun isMyReaction(message: ChatMessage, request: ReactionRequest): Boolean =
-    message.reactions.any { it.mine && it.key == request.reaction }
+/** Whether I gave any reaction, so the details sheet offers "Remove my reactions". */
+fun hasMyReactions(message: ChatMessage): Boolean = message.reactions.any { it.mine }
+
+/** How many different reactions the chip row under a bubble shows before it folds the rest into "+N". */
+const val MAX_REACTION_CHIPS = 4
+
+/** The chips under a bubble: the most given reactions, and how many more kinds are folded into "+N". */
+data class ReactionChips(val shown: List<ReactionSummary>, val more: Int)
+
+/**
+ * Picks the chips to show (the core sends them most given first). One of mine is never folded away, so you can
+ * always see what you gave.
+ */
+fun reactionChips(reactions: List<ReactionSummary>, max: Int = MAX_REACTION_CHIPS): ReactionChips {
+    if (reactions.size <= max) return ReactionChips(reactions, 0)
+    val top = reactions.take(max).toMutableList()
+    if (top.none { it.mine }) {
+        val mine = reactions.drop(max).firstOrNull { it.mine }
+        if (mine != null) top[max - 1] = mine
+    }
+    val shown = reactions.filter { it in top }
+    return ReactionChips(shown, reactions.size - shown.size)
+}
+
+/** The text on a chip: the emoji, and the total when it was given more than once. */
+fun reactionChipText(r: ReactionSummary): String = if (r.count > 1) "${r.emoji} ${r.count}" else r.emoji
+
+/** The details sheet line under a reaction: how often it was given, by how many people, and how often by me. */
+fun reactionDetailText(r: ReactionSummary): String {
+    val taps = if (r.count == 1) "1 reaction" else "${r.count} reactions"
+    val byPeople = if (r.people > 1 && r.people != r.count) " from ${r.people} people" else ""
+    return taps + byPeople
+}
+
+/** The note on my part of a reaction in the details sheet, or null when it is not mine. */
+fun reactionMineText(r: ReactionSummary): String? = when {
+    !r.mine -> null
+    r.mineCount > 1 -> "You gave it ${r.mineCount} times"
+    else -> "Includes yours"
+}
 
 /** A typed custom reaction as it will be sent: trimmed, or null when empty or too long. */
 fun cleanCustomReaction(text: String): String? {
