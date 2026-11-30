@@ -197,7 +197,7 @@ fun EmojiPanel(onEmoji: (String) -> Unit, onBackspace: () -> Unit, modifier: Mod
 }
 
 @Composable
-private fun EmojiCategoryGrid(onEmoji: (String) -> Unit, modifier: Modifier = Modifier) {
+internal fun EmojiCategoryGrid(onEmoji: (String) -> Unit, modifier: Modifier = Modifier) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val selected = EMOJI_CATEGORIES[tab.coerceIn(0, EMOJI_CATEGORIES.lastIndex)]
     Column(modifier) {

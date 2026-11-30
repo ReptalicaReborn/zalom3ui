@@ -1006,10 +1006,12 @@ async fn put_reaction(
         Some(Value::String(s)) => Some(s.as_str()),
         _ => return Err(HttpError::bad_request("reaction must be a string or null")),
     };
-    state
-        .session
-        .set_reaction(kind, &id, &msg_id, reaction)
-        .await?;
+    // `"custom": true`: the reaction is any emoji or short text, not one of Zalo's keys.
+    let custom = val.get("custom").and_then(Value::as_bool).unwrap_or(false);
+    match reaction {
+        Some(icon) if custom => state.session.set_custom_reaction(kind, &id, &msg_id, icon).await?,
+        _ => state.session.set_reaction(kind, &id, &msg_id, reaction).await?,
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

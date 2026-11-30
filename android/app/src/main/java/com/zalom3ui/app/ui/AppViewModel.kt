@@ -1337,10 +1337,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(selected = message, forwardingMany = emptyList()) }
     }
 
-    /** Tapping the reaction we already gave removes it, as in the official app. */
+    /**
+     * Tapping the reaction we already gave removes it, as in the official app. [key] can also be a custom reaction
+     * (see [reactionRequest]): any emoji or short text.
+     */
     fun toggleReaction(message: ChatMessage, key: String) {
-        val mine = message.reactions.any { it.mine && it.key == key }
-        launchApi { api -> api.react(message.threadKind, message.threadId, message.id, if (mine) null else key) }
+        val request = reactionRequest(message, key)
+        if (request.reaction.isEmpty()) return
+        val mine = isMyReaction(message, request)
+        launchApi { api ->
+            api.react(message.threadKind, message.threadId, message.id, if (mine) null else request.reaction, custom = request.custom && !mine)
+        }
     }
 
     fun recall(message: ChatMessage) = launchApi { api ->

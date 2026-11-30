@@ -228,8 +228,13 @@ class ApiClient internal constructor(rawTransport: Transport) {
     }
 
     /** [reaction] is a reaction key such as "heart", or null to remove ours. */
-    suspend fun react(kind: String, id: String, msgId: String, reaction: String?) {
-        httpPut("threads", kind, id, "messages", msgId, "reaction", body = buildJsonObject { put("reaction", reaction) }.toString())
+    /** [custom]: [reaction] is any emoji or short text (a custom reaction), not one of Zalo's keys. */
+    suspend fun react(kind: String, id: String, msgId: String, reaction: String?, custom: Boolean = false) {
+        val body = buildJsonObject {
+            put("reaction", reaction)
+            if (custom && reaction != null) put("custom", true)
+        }
+        httpPut("threads", kind, id, "messages", msgId, "reaction", body = body.toString())
     }
 
     suspend fun recall(kind: String, id: String, msgId: String) {

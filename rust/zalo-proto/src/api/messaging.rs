@@ -156,6 +156,26 @@ pub fn reaction_type_id(icon: &str) -> i32 {
     }
 }
 
+/// The `rType` of a custom reaction: any emoji or short text that is not one of Zalo's own codes.
+///
+/// Zalo Web accepts any `rIcon` with an `rType` of 100 or more. This follows the community
+/// "Zalo Custom Reactions" userscript so the same reaction gets the same type for its users too:
+/// 👏 is 100, 🎉 is 101, anything else is the absolute value of a Java-style 32-bit string hash
+/// over UTF-16 code units (`hash = hash * 31 + unit`, wrapping).
+pub fn custom_reaction_type(icon: &str) -> i64 {
+    match icon {
+        "👏" => 100,
+        "🎉" => 101,
+        _ => {
+            let hash = icon
+                .encode_utf16()
+                .fold(0i32, |h, unit| h.wrapping_shl(5).wrapping_sub(h).wrapping_add(unit as i32));
+            // As i64: the absolute value of i32::MIN does not fit in an i32 (JavaScript gives 2^31).
+            (hash as i64).abs()
+        }
+    }
+}
+
 fn client_message_type(msg_type: &str) -> i32 {
     match msg_type {
         "webchat" => 1,
@@ -1118,7 +1138,10 @@ impl ZaloClient {
     /// Adds or removes a reaction on a message (`POST /api/message/reaction` or `/api/group/reaction`).
     pub async fn add_reaction(&self, icon: &str, target: &ReactionTarget) -> Result<Value> {
         let base = self.require_service("reaction")?;
-        let r_type = reaction_type_id(icon);
+        let r_type: i64 = match reaction_type_id(icon) {
+            -1 if !icon.is_empty() => custom_reaction_type(icon),
+            known => known as i64,
+        };
         let g_msg_id: Value = target
             .msg_id
             .parse::<i64>()
@@ -1688,6 +1711,23 @@ pub(crate) fn build_video_message_params(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn custom_reaction_types_match_the_userscript() {
+        // Expected values come from running the "Zalo Custom Reactions" userscript's own
+        // simpleHash in Node, so users of both see the same reaction for the same text.
+        assert_eq!(custom_reaction_type("👏"), 100);
+        assert_eq!(custom_reaction_type("🎉"), 101);
+        assert_eq!(custom_reaction_type("lol"), 107_337);
+        assert_eq!(custom_reaction_type("🥳"), 1_772_789);
+        assert_eq!(custom_reaction_type("Tuyệt vời"), 1_398_956_025);
+        assert_eq!(custom_reaction_type("Cảm ơn bạn nhiều nha 🥰"), 1_323_113_191);
+        // The one 32-bit hash with no 32-bit absolute value: JavaScript gives 2^31.
+        assert_eq!(custom_reaction_type("polygenelubricants"), 2_147_483_648);
+        // Zalo's own codes keep their types; only unknown icons are custom.
+        assert_eq!(reaction_type_id("/-heart"), 5);
+        assert_eq!(reaction_type_id("🥳"), -1);
+    }
+
     #[test]
     fn video_without_metadata_falls_back_to_a_file_message() {
         let mut src = UploadSource {

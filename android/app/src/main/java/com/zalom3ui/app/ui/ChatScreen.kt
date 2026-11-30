@@ -2743,7 +2743,10 @@ private fun Reactions(msg: ChatMessage, onClick: () -> Unit, modifier: Modifier 
                 Text(
                     if (r.count > 1) "${r.emoji} ${r.count}" else r.emoji,
                     style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    // A custom reaction can be a short text: keep the chip small.
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 140.dp).padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
         }
@@ -2784,7 +2787,7 @@ private fun ReactionsDetailsSheet(
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(r.emoji, fontSize = 26.sp)
+                    Text(r.emoji, fontSize = 26.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -2888,6 +2891,8 @@ private fun FocusedMessageOverlay(
                                 contentAlignment = Alignment.Center,
                             ) { Text(emoji, fontSize = 24.sp) }
                         }
+                        // Optional custom reactions (Settings → Extras → Messages): any emoji or short text.
+                        CustomReactionButton(onPicked = { icon -> onReact(CUSTOM_REACTION_PREFIX + icon) })
                     }
                 }
             }
