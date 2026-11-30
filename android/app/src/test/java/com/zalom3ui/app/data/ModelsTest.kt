@@ -19,13 +19,15 @@ class ModelsTest {
              "isSelf":true,"ts":1700000000000,"msgType":"webchat","text":"@Bob ok",
              "quote":{"msgId":"9","fromId":"200","fromName":"Bob","text":"lunch?"},
              "mentions":[{"uid":"200","pos":0,"len":4}],
-             "reactions":[{"key":"heart","emoji":"❤️","count":2,"mine":true}],
+             "reactions":[{"key":"heart","emoji":"❤️","count":2,"mine":true,"people":1,"mineCount":2}],
              "mentionsMe":false,"status":"seen","seenCount":3,"futureField":1}
             """.trimIndent(),
         )
         assertEquals("lunch?", msg.quote?.text)
         assertEquals(Mention("200", 0, 4), msg.mentions.single())
         assertTrue(msg.reactions.single().mine)
+        assertEquals(1, msg.reactions.single().people)
+        assertEquals(2, msg.reactions.single().mineCount)
         assertEquals("seen", msg.status)
         assertEquals(3, msg.seenCount)
         assertTrue(msg.isText)

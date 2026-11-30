@@ -238,7 +238,6 @@ import com.zalom3ui.app.data.Person
 import com.zalom3ui.app.data.HEART_KEY
 import com.zalom3ui.app.data.QUICK_REACTIONS
 import com.zalom3ui.app.data.canDoubleTapReact
-import com.zalom3ui.app.data.hasMyHeart
 import com.zalom3ui.app.data.savedKey
 import com.zalom3ui.app.data.Quote
 import com.zalom3ui.app.data.StickerInfo
@@ -259,6 +258,7 @@ class ChatActions(
     val onLoadMembers: () -> Unit,
     val onLoadEarlier: () -> Unit,
     val onReact: (ChatMessage, String) -> Unit,
+    val onRemoveReactions: (ChatMessage) -> Unit,
     val onRecall: (ChatMessage) -> Unit,
     val onDelete: (ChatMessage) -> Unit,
     val onForward: (ChatMessage) -> Unit,
@@ -826,7 +826,8 @@ private fun ChatScreenContent(
         } else {
             ReactionsDetailsSheet(
                 msg = target,
-                onToggle = { key -> actions.onReact(target, key) },
+                onAdd = { key -> actions.onReact(target, key) },
+                onRemoveMine = { actions.onRemoveReactions(target) },
                 onDismiss = { reactionsFor = null },
             )
         }
@@ -2181,10 +2182,9 @@ private fun MessageRow(
     var heartPop by remember { mutableIntStateOf(0) }
     val onDoubleClick: (() -> Unit)? = onDoubleTap?.let { tap ->
         {
-            // Pop only when the heart is being added, not removed.
-            val adding = !hasMyHeart(msg)
+            // Every double-tap adds a heart, so it pops every time.
             tap()
-            if (adding) heartPop++
+            heartPop++
         }
     }
     val haptics = LocalHapticFeedback.current
@@ -2752,7 +2752,8 @@ private fun Reactions(msg: ChatMessage, onClick: () -> Unit, modifier: Modifier 
             .clickable(onClick = onClick),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        msg.reactions.forEach { r ->
+        val chips = reactionChips(msg.reactions)
+        chips.shown.forEach { r ->
             Surface(
                 shape = CircleShape,
                 color = if (r.mine) MaterialTheme.colorScheme.secondaryContainer else colors.incoming,
@@ -2760,12 +2761,26 @@ private fun Reactions(msg: ChatMessage, onClick: () -> Unit, modifier: Modifier 
                 border = BorderStroke(2.dp, colors.background),
             ) {
                 Text(
-                    if (r.count > 1) "${r.emoji} ${r.count}" else r.emoji,
+                    reactionChipText(r),
                     style = MaterialTheme.typography.labelMedium,
                     // A custom reaction can be a short text: keep the chip small.
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.widthIn(max = 140.dp).padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+        if (chips.more > 0) {
+            Surface(
+                shape = CircleShape,
+                color = colors.incoming,
+                contentColor = colors.onIncoming,
+                border = BorderStroke(2.dp, colors.background),
+            ) {
+                Text(
+                    "+${chips.more}",
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
         }
@@ -2776,7 +2791,8 @@ private fun Reactions(msg: ChatMessage, onClick: () -> Unit, modifier: Modifier 
 @Composable
 private fun ReactionsDetailsSheet(
     msg: ChatMessage,
-    onToggle: (String) -> Unit,
+    onAdd: (String) -> Unit,
+    onRemoveMine: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sorted = remember(msg.reactions) { msg.reactions.sortedByDescending { it.count } }
@@ -2792,7 +2808,7 @@ private fun ReactionsDetailsSheet(
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
             Text(
-                "Tap a reaction to toggle yours",
+                "Tap a reaction to give it again",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
@@ -2802,7 +2818,7 @@ private fun ReactionsDetailsSheet(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable { onToggle(r.key) }
+                        .clickable { onAdd(r.key) }
                         .padding(horizontal = 20.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -2810,13 +2826,13 @@ private fun ReactionsDetailsSheet(
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            if (r.count == 1) "1 reaction" else "${r.count} reactions",
+                            reactionDetailText(r),
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Medium,
                         )
-                        if (r.mine) {
+                        reactionMineText(r)?.let { note ->
                             Text(
-                                "Includes yours — tap to remove",
+                                note,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -2835,6 +2851,15 @@ private fun ReactionsDetailsSheet(
                         )
                     }
                 }
+            }
+            if (hasMyReactions(msg)) {
+                TextButton(
+                    onClick = {
+                        onRemoveMine()
+                        onDismiss()
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                ) { Text("Remove my reactions") }
             }
         }
     }

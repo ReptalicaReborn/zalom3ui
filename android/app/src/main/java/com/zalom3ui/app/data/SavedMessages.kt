@@ -112,6 +112,3 @@ const val HEART_KEY = "heart"
 
 /** Double-tap react: only real, live messages count. System rows, call logs and pending bubbles never reach here. */
 fun canDoubleTapReact(msg: ChatMessage): Boolean = !msg.recalled && msg.attachment?.kind != "call"
-
-/** Whether I already reacted with ❤️; the double-tap then removes it instead of adding it. */
-fun hasMyHeart(msg: ChatMessage): Boolean = msg.reactions.any { it.mine && it.key == HEART_KEY }
