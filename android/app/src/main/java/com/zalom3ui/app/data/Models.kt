@@ -544,6 +544,8 @@ sealed interface ServerEvent {
     data class MessageDeleted(val thread: ThreadRef, val id: String) : ServerEvent
     data class Typing(val thread: ThreadRef, val uid: String, val name: String) : ServerEvent
     data object ThreadsChanged : ServerEvent
+    /** Zalo chat labels changed (here or on another device); only acted on while Settings → Extras → Labels is on. */
+    data object LabelsChanged : ServerEvent
     /** Byte progress of one outgoing upload in [thread]; [done] means that upload finished (or failed). Sent ~10 times a second. */
     data class UploadProgress(
         val thread: ThreadRef,

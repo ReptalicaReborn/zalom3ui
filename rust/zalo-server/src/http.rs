@@ -128,6 +128,7 @@ pub fn build_app(config: Arc<Config>, session: Arc<ZaloSession>, network_facing:
         .route("/api/threads/{kind}/{id}/info", get(get_thread_info))
         .route("/api/threads/{kind}/{id}/read", post(post_mark_read))
         .route("/api/threads/{kind}/{id}/unread", post(post_mark_unread))
+        .route("/api/labels", get(get_labels).put(put_labels))
         .route("/api/threads/{kind}/{id}/pin", put(put_pin))
         .route("/api/threads/{kind}/{id}/mute", put(put_mute))
         .route("/api/threads/{kind}/{id}/typing", post(post_typing))
@@ -659,6 +660,16 @@ async fn post_mark_unread(
     let kind = parse_kind(&kind)?;
     state.session.mark_unread(kind, &id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_labels(State(state): State<AppState>) -> ApiResult<impl IntoResponse> {
+    Ok(Json(state.session.get_labels().await?))
+}
+
+/// `{ "labels": [...], "version": n? }`: replaces the whole label list.
+async fn put_labels(State(state): State<AppState>, body: Bytes) -> ApiResult<impl IntoResponse> {
+    let (labels, version) = crate::session::labels::parse_put_body(&body)?;
+    Ok(Json(state.session.put_labels(labels, version).await?))
 }
 
 async fn put_pin(
