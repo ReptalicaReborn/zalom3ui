@@ -345,6 +345,11 @@ async fn dispatch_parsed_inner(
             }
             _ => Ok(empty_response(405)),
         },
+        ["api", "labels"] => match method {
+            "GET" => Ok(json_response(200, &state.session.get_labels().await?)),
+            "PUT" => handle_put_labels(state, &body).await,
+            _ => Ok(empty_response(405)),
+        },
         ["api", "threads", kind, id, "pin"] => match method {
             "PUT" => handle_put_pin(state, kind, id, &body).await,
             _ => Ok(empty_response(405)),
@@ -725,6 +730,13 @@ async fn handle_put_replay_mode(state: &AppState, body: &Bytes) -> ApiResult<Emb
     state.session.replay().set_mode(mode);
     state.session.replay().flush().await;
     Ok(json_response(200, &json!({ "mode": mode.as_str() })))
+}
+
+/// `{ "labels": [...], "version": n? }`: replaces the whole label list.
+async fn handle_put_labels(state: &AppState, body: &Bytes) -> ApiResult<EmbeddedResponse> {
+    let (labels, version) = crate::session::labels::parse_put_body(body)?;
+    let out = state.session.put_labels(labels, version).await?;
+    Ok(json_response(200, &out))
 }
 
 async fn handle_put_pin(

@@ -261,6 +261,7 @@ private fun AppNav(vm: AppViewModel) {
 
     val reducedMotion = LocalReducedMotion.current
     CompositionLocalProvider(LocalPolls provides polls, LocalUploadProgress provides vm.uploadProgress, LocalDataSaver provides rememberDataSaver(), LocalScreenPrivacy provides rememberScreenPrivacy()) {
+    ProvideChatLabels(vm) {
     NavHost(
         navController = nav,
         startDestination = Routes.HOME,
@@ -755,6 +756,7 @@ private fun AppNav(vm: AppViewModel) {
                 },
             )
         }
+    }
     }
     }
 }

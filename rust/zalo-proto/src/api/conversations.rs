@@ -116,6 +116,35 @@ impl ZaloClient {
             .await
     }
 
+    /// Fetches the chat labels (`GET /api/convlabel/get` on the `label` service; zca-js `getLabels`).
+    /// Returns `{ labelData: [...], version, lastUpdateTime }`.
+    pub async fn get_labels(&self) -> Result<Value> {
+        let base = self.require_service("label")?;
+        let params = json!({ "imei": self.ctx.imei });
+        let data = self
+            .http
+            .get_encrypted(&self.ctx, &format!("{base}/api/convlabel/get"), &params, &[])
+            .await?;
+        Ok(parse_label_reply(data))
+    }
+
+    /// Replaces the label list (`POST /api/convlabel/update`; zca-js `updateLabels`).
+    /// `version` is the label version the list was based on; Zalo rejects a stale one.
+    pub async fn update_labels(&self, label_data: &[Value], version: i64) -> Result<Value> {
+        let base = self.require_service("label")?;
+        // zca-js sends labelData as a JSON string inside the params.
+        let params = json!({
+            "labelData": Value::Array(label_data.to_vec()).to_string(),
+            "version": version,
+            "imei": self.ctx.imei,
+        });
+        let data = self
+            .http
+            .post_encrypted(&self.ctx, &format!("{base}/api/convlabel/update"), &params, &[])
+            .await?;
+        Ok(parse_label_reply(data))
+    }
+
     /// Mutes or unmutes a conversation (`POST /api/social/profile/setmute`).
     pub async fn set_mute(
         &self,
@@ -210,6 +239,17 @@ impl ZaloClient {
     }
 }
 
+/// Zalo returns `labelData` as a JSON string; turn it into an array (zca-js does `JSON.parse`).
+fn parse_label_reply(mut data: Value) -> Value {
+    if let Some(obj) = data.as_object_mut() {
+        if let Some(Value::String(s)) = obj.get("labelData") {
+            let parsed = serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!([]));
+            obj.insert("labelData".into(), parsed);
+        }
+    }
+    data
+}
+
 fn unwrap_string_data_field(data: Value) -> Value {
     if let Some(obj) = data.as_object() {
         if let Some(Value::String(inner_s)) = obj.get("data") {
@@ -226,4 +266,17 @@ fn unwrap_string_data_field(data: Value) -> Value {
 
 fn seconds_until_next_8am() -> i64 {
     seconds_until_next_local_8am(now_ms())
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    #[test]
+    fn label_data_string_is_parsed_like_zca_js() {
+        let raw = json!({ "labelData": "[{\"id\":1,\"text\":\"A\"}]", "version": 4, "lastUpdateTime": 9 });
+        let out = parse_label_reply(raw);
+        assert_eq!(out["labelData"][0]["text"], "A");
+        assert_eq!(out["version"], 4);
+    }
 }

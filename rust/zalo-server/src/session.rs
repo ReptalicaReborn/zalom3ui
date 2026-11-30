@@ -353,6 +353,8 @@ pub struct ZaloSession {
     reconnect_wake: Notify,
     login: Arc<dyn ZaloLogin>,
     replay: ReplayHub,
+    /// Last labels fetched from Zalo (`None` until the app asks for them).
+    labels: labels::LabelsCache,
 }
 
 /// What to send to Zalo for a custom reaction: the standard reaction when the emoji is one of
@@ -414,6 +416,7 @@ impl ZaloSession {
             reconnect_wake: Notify::new(),
             login,
             replay,
+            labels: Default::default(),
         }
     }
 
@@ -5109,6 +5112,8 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+pub mod labels;
 
 #[cfg(test)]
 mod reconnect_tests;
