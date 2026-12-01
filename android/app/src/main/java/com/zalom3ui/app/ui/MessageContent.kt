@@ -93,6 +93,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -107,6 +108,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -1371,11 +1373,14 @@ private fun VoiceClip(a: Attachment, onOutgoing: Boolean) {
 
 private const val PHOTO_SHARED_MAX_AGE_MS = 60 * 60_000L
 
-private fun clampPhotoOffset(offset: Offset, scale: Float, viewport: IntSize): Offset {
+private fun clampPhotoOffset(offset: Offset, scale: Float, viewport: IntSize, content: Size = Size.Zero): Offset {
     if (scale <= 1f || viewport.width <= 0 || viewport.height <= 0) return Offset.Zero
-    val maxX = ((viewport.width * (scale - 1f)) / 2f).coerceAtLeast(0f)
-    val maxY = ((viewport.height * (scale - 1f)) / 2f).coerceAtLeast(0f)
-    return Offset(offset.x.coerceIn(-maxX, maxX), offset.y.coerceIn(-maxY, maxY))
+    // Clamp to the photo as drawn (fitted inside the viewport), not to the whole viewport, so it can't leave the screen.
+    val (fitW, fitH) = fittedPhotoSize(content.width, content.height, viewport.width.toFloat(), viewport.height.toFloat())
+    return Offset(
+        clampPan(offset.x, fitW, viewport.width.toFloat(), scale),
+        clampPan(offset.y, fitH, viewport.height.toFloat(), scale),
+    )
 }
 
 private suspend fun loadPhotoBitmap(context: Context, url: String): Bitmap? = withContext(Dispatchers.IO) {
@@ -1506,6 +1511,8 @@ fun PhotoViewer(
     var offset by remember { mutableStateOf(Offset.Zero) }
     var dismissOffsetY by remember { mutableFloatStateOf(0f) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    // Intrinsic size of each page's decoded photo, so panning can be limited to the photo itself.
+    val photoSizes = remember { mutableStateMapOf<Int, Size>() }
     var showChrome by remember { mutableStateOf(true) }
     var busyAction by remember { mutableStateOf(false) }
     var animJob by remember { mutableStateOf<Job?>(null) }
@@ -1595,7 +1602,7 @@ fun PhotoViewer(
                                                     offset + panChange - focusOffset
                                                 }
                                                 scale = newScale
-                                                offset = clampPhotoOffset(candidateOffset, newScale, viewportSize)
+                                                offset = clampPhotoOffset(candidateOffset, newScale, viewportSize, photoSizes[pagerState.currentPage] ?: Size.Zero)
                                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                                             } else if (swipingToDismiss && scale <= 1.01f) {
                                                 dismissOffsetY += panChange.y
@@ -1636,6 +1643,7 @@ fun PhotoViewer(
                                                 Offset(startOffset.x * (1f - t), startOffset.y * (1f - t)),
                                                 nextScale,
                                                 viewportSize,
+                                                photoSizes[pagerState.currentPage] ?: Size.Zero,
                                             )
                                         }
                                     }
@@ -1655,7 +1663,7 @@ fun PhotoViewer(
                                     } else {
                                         val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
                                         val rel = tap - center
-                                        clampPhotoOffset(-rel * (targetScale - 1f), targetScale, viewportSize)
+                                        clampPhotoOffset(-rel * (targetScale - 1f), targetScale, viewportSize, photoSizes[pagerState.currentPage] ?: Size.Zero)
                                     }
                                     animJob = scope.launch {
                                         animate(
@@ -1672,6 +1680,7 @@ fun PhotoViewer(
                                                 ),
                                                 nextScale,
                                                 viewportSize,
+                                                photoSizes[pagerState.currentPage] ?: Size.Zero,
                                             )
                                         }
                                     }
@@ -1693,12 +1702,20 @@ fun PhotoViewer(
                                 }
                             },
                     ) {
+                        // Fixed decode size: zooming is only a graphicsLayer, so nothing reloads or re-decodes while zooming.
+                        val decode = photoDecodeSize(viewportSize.width, viewportSize.height)
                         AsyncImage(
-                            model = pageUrl,
+                            model = ImageRequest.Builder(context)
+                                .data(pageUrl)
+                                .apply { if (decode.first > 0) size(decode.first, decode.second) }
+                                .build(),
                             contentDescription = "Photo",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),
-                            onState = { pageState = it },
+                            onState = {
+                                pageState = it
+                                if (it is AsyncImagePainter.State.Success) photoSizes[page] = it.painter.intrinsicSize.takeIf { s -> s.isSpecified } ?: Size.Zero
+                            },
                         )
                         when (pageState) {
                             is AsyncImagePainter.State.Success -> {}
