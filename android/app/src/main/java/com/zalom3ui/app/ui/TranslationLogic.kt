@@ -7,11 +7,11 @@ import kotlinx.serialization.json.Json
 
 /**
  * The pure parts of message translation (Settings → Extras → Translation): which languages exist, whether a message is
- * worth translating on its own, and the cache of finished translations. No Android and no ML Kit in here, so it is all
- * covered by JVM tests.
+ * worth translating on its own, the cache of finished translations and the auto-mode throttle. No Android in here, so
+ * it is all covered by JVM tests.
  */
 object TranslationLanguages {
-    /** Every language ML Kit's on-device translator knows (BCP-47 tags). */
+    /** The languages offered as a target (BCP-47 tags); Google Translate and the AI services all cover them. */
     val all: List<String> = listOf(
         "af", "ar", "be", "bg", "bn", "ca", "cs", "cy", "da", "de", "el", "en", "eo", "es", "et", "fa", "fi", "fr",
         "ga", "gl", "gu", "he", "hi", "hr", "ht", "hu", "id", "is", "it", "ja", "ka", "kn", "ko", "lt", "lv", "mk",
@@ -28,7 +28,7 @@ object TranslationLanguages {
     fun name(tag: String): String =
         Locale.forLanguageTag(tag).getDisplayLanguage(Locale.ENGLISH).ifBlank { tag }
 
-    /** Old and alternate codes phones and ML Kit still use, mapped onto the translator's tags. */
+    /** Old and alternate codes phones and services still use, mapped onto the tags above. */
     private fun canonical(primary: String): String = when (primary) {
         "iw" -> "he"
         "in" -> "id"
@@ -43,22 +43,24 @@ object TranslationLanguages {
     /** The phone's language when supported, else Vietnamese. */
     fun defaultTarget(phoneLanguage: String): String = fromPhone(phoneLanguage) ?: "vi"
 
-    /**
-     * A language tag from language identification, as a translatable tag. Null when it is "und" (unknown), unsupported,
-     * or romanized text ("ja-Latn"), which the translator cannot read as that language.
-     */
+    /** The language a service reported ("vi", "zh-CN", "iw"), as one of [all], or null when unknown or unsupported. */
     fun fromDetected(tag: String?): String? {
-        if (tag.isNullOrBlank() || tag == "und") return null
-        val parts = tag.split('-')
-        if (parts.drop(1).any { it.equals("Latn", ignoreCase = true) }) return null
-        return fromPhone(parts[0])
+        if (tag.isNullOrBlank() || tag.equals("und", true) || tag.equals("auto", true)) return null
+        return fromPhone(tag.trim().split('-', '_')[0])
     }
 
-    /** True when a message in [detected] still needs translating into [target]. */
-    fun needsTranslation(detected: String?, target: String): Boolean {
-        val from = fromDetected(detected) ?: return false
-        return from != target
+    /** A readable name for whatever the service reported, even a language outside [all]; "" when it said nothing. */
+    fun detectedName(tag: String?): String {
+        val primary = tag?.trim()?.split('-', '_')?.firstOrNull().orEmpty()
+        if (primary.isBlank() || primary.equals("und", true)) return ""
+        return name(canonical(primary.lowercase()))
     }
+
+    /** True when the service says the text is already in [target]. */
+    fun isSame(detected: String?, target: String): Boolean = fromDetected(detected) == target
+
+    /** The code Google's free endpoint wants for [tag]: it does not take a bare "zh". */
+    fun googleCode(tag: String): String = if (tag == "zh") "zh-CN" else tag
 }
 
 object TranslationRules {
@@ -103,6 +105,69 @@ object TranslationRules {
     /** Tapping Translate works on any plain text with something in it, own messages included. */
     fun canTranslateManually(text: String, isPlainText: Boolean): Boolean =
         isPlainText && text.isNotBlank()
+}
+
+/**
+ * A cheap check before anything is sent: text that is plainly already in [target] is not worth a request.
+ * Only Vietnamese (its own diacritics) and English (plain ASCII with common English words) are recognised.
+ */
+object LocalLanguageGuess {
+    // Letters that exist in Vietnamese only (plus the tone-marked vowels), so French or Portuguese text does not match.
+    private val VIETNAMESE = Regex("[ăâđêôơưĂÂĐÊÔƠƯạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỴỶỸ]")
+    private val ENGLISH_WORDS = setOf(
+        "the", "and", "is", "are", "you", "i", "to", "of", "in", "it", "that", "for", "with", "this", "not", "have",
+        "what", "do", "my", "me", "we", "can", "will", "be", "was", "on", "at", "how", "so", "but",
+    )
+
+    fun alreadyIn(target: String, text: String): Boolean = when (target) {
+        "vi" -> VIETNAMESE.containsMatchIn(text)
+        "en" -> isPlainEnglish(text)
+        else -> false
+    }
+
+    private fun isPlainEnglish(text: String): Boolean {
+        var letters = 0
+        text.forEach { c ->
+            if (c.isLetter()) {
+                if (c.code > 127) return false
+                letters++
+            }
+        }
+        if (letters == 0) return false
+        return text.lowercase().split(Regex("[^a-z']+")).any { it in ENGLISH_WORDS }
+    }
+}
+
+/**
+ * The brake on auto mode: one request at a time, at most [perMinute] started in any 60 seconds, and a pause after a
+ * failure so a wrong key or a rate limit is not hammered by every bubble that scrolls past. Times are in milliseconds.
+ */
+class AutoGate(private val perMinute: Int = 20) {
+    private val starts = ArrayDeque<Long>()
+    private var busy = false
+    private var pausedUntil = 0L
+
+    /** Takes the single slot if it is free, under the cap and not paused. Pair every true with [finish]. */
+    @Synchronized fun tryStart(now: Long): Boolean {
+        if (busy || now < pausedUntil) return false
+        while (starts.isNotEmpty() && now - starts.first() >= 60_000) starts.removeFirst()
+        if (starts.size >= perMinute) return false
+        starts.addLast(now)
+        busy = true
+        return true
+    }
+
+    /** Frees the slot; [pauseMs] > 0 also stops new requests for that long. */
+    @Synchronized fun finish(now: Long, pauseMs: Long = 0) {
+        busy = false
+        if (pauseMs > 0) pausedUntil = maxOf(pausedUntil, now + pauseMs)
+    }
+
+    @Synchronized fun reset() {
+        starts.clear()
+        busy = false
+        pausedUntil = 0
+    }
 }
 
 /** A translation as kept in the cache: the language it was written in and the translated text. */
@@ -165,30 +230,6 @@ class TranslationCache(private val maxEntries: Int = 2000, private val maxChars:
             }
             rows.forEach { cache.put(it.k, TranslationEntry(it.f, it.t)) }
             return cache
-        }
-    }
-}
-
-/** One language-model download as Android's DownloadManager reports it (ML Kit downloads its models through it). */
-data class ModelDownloadRow(val soFar: Long, val total: Long, val waiting: Boolean)
-
-/** How far the running model downloads are: bytes so far, total bytes (-1 while unknown), and whether all are waiting. */
-data class ModelDownloadProgress(val soFar: Long, val total: Long, val waiting: Boolean) {
-    /** 0..1, or null while the total is unknown (an indeterminate bar). */
-    val fraction: Float? get() = if (total > 0) (soFar.toFloat() / total).coerceIn(0f, 1f) else null
-
-    /** "12.3 of 29.8 MB", or "12.3 MB" while the total is unknown. */
-    fun label(): String {
-        val mb = { b: Long -> String.format(Locale.US, "%.1f", b / 1_048_576.0) }
-        return if (total > 0) "${mb(soFar)} of ${mb(total)} MB" else "${mb(soFar)} MB"
-    }
-
-    companion object {
-        /** The downloads together; null when there are none. One with an unknown total makes the total unknown. */
-        fun of(rows: List<ModelDownloadRow>): ModelDownloadProgress? {
-            if (rows.isEmpty()) return null
-            val total = if (rows.any { it.total <= 0 }) -1L else rows.sumOf { it.total }
-            return ModelDownloadProgress(rows.sumOf { it.soFar.coerceAtLeast(0) }, total, rows.all { it.waiting })
         }
     }
 }

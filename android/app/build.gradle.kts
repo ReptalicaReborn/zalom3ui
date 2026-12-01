@@ -256,10 +256,5 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Optional message translation (Settings → Extras → Translation): on-device, so no message text leaves the phone.
-    // Language identification ships its model in the app; translation models are downloaded on first use.
-    implementation("com.google.mlkit:translate:17.0.3")
-    implementation("com.google.mlkit:language-id:17.0.6")
-
     testImplementation("junit:junit:4.13.2")
 }

@@ -814,8 +814,6 @@ private fun ChatScreenContent(
                 )
             }
         }
-        // Asks before a translation language model is downloaded (Settings → Extras → Translation).
-        TranslationDownloadPrompt()
         remindFor?.let { RemindMeDialog(chat.ref, chat.name, it) { remindFor = null } }
     }
 
