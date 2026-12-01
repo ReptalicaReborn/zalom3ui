@@ -33,15 +33,60 @@ class TranslationLogicTest {
         assertEquals("he", TranslationLanguages.fromDetected("iw"))
         assertNull(TranslationLanguages.fromDetected("und"))
         assertNull(TranslationLanguages.fromDetected(null))
-        assertNull(TranslationLanguages.fromDetected("ja-Latn"))
+        assertEquals("zh", TranslationLanguages.fromDetected("zh-CN"))
         assertNull(TranslationLanguages.fromDetected("xx"))
+        assertEquals("Vietnamese", TranslationLanguages.detectedName("vi"))
+        assertEquals("Hebrew", TranslationLanguages.detectedName("iw"))
+        assertEquals("", TranslationLanguages.detectedName(null))
+        assertEquals("zh-CN", TranslationLanguages.googleCode("zh"))
+        assertEquals("vi", TranslationLanguages.googleCode("vi"))
     }
 
-    @Test fun needsTranslationOnlyWhenLanguageDiffers() {
-        assertTrue(TranslationLanguages.needsTranslation("en", "vi"))
-        assertFalse(TranslationLanguages.needsTranslation("vi", "vi"))
-        assertFalse(TranslationLanguages.needsTranslation("und", "vi"))
-        assertFalse(TranslationLanguages.needsTranslation("ja-Latn", "vi"))
+    @Test fun sameLanguageIsComparedOnThePrimaryTag() {
+        assertTrue(TranslationLanguages.isSame("zh-CN", "zh"))
+        assertTrue(TranslationLanguages.isSame("iw", "he"))
+        assertFalse(TranslationLanguages.isSame("en", "vi"))
+        assertFalse(TranslationLanguages.isSame(null, "vi"))
+    }
+
+    @Test fun localGuessSkipsTextAlreadyInTheTargetLanguage() {
+        assertTrue(LocalLanguageGuess.alreadyIn("vi", "Hôm nay bạn khỏe không?"))
+        assertFalse(LocalLanguageGuess.alreadyIn("vi", "Bonjour, ça va très bien"))
+        assertFalse(LocalLanguageGuess.alreadyIn("vi", "Hello how are you"))
+        assertTrue(LocalLanguageGuess.alreadyIn("en", "Are you coming to the party?"))
+        // Plain ASCII but not English (no common English word), or accents: still sent.
+        assertFalse(LocalLanguageGuess.alreadyIn("en", "Selamat pagi semuanya"))
+        assertFalse(LocalLanguageGuess.alreadyIn("en", "Où est la gare, my friend"))
+        assertFalse(LocalLanguageGuess.alreadyIn("en", "12345 😀"))
+        assertFalse(LocalLanguageGuess.alreadyIn("ja", "hello you"))
+    }
+
+    @Test fun autoGateAllowsOneAtATimeAndTwentyPerMinute() {
+        val gate = AutoGate(perMinute = 20)
+        assertTrue(gate.tryStart(0))
+        assertFalse(gate.tryStart(1))
+        gate.finish(2)
+        var t = 10L
+        repeat(19) {
+            assertTrue(gate.tryStart(t))
+            gate.finish(t)
+            t += 10
+        }
+        // 20 started within the minute: the 21st waits until the first is 60 s old.
+        assertFalse(gate.tryStart(t))
+        assertFalse(gate.tryStart(59_999))
+        assertTrue(gate.tryStart(60_000))
+    }
+
+    @Test fun autoGatePausesAfterAFailure() {
+        val gate = AutoGate()
+        assertTrue(gate.tryStart(0))
+        gate.finish(100, pauseMs = 30_000)
+        assertFalse(gate.tryStart(20_000))
+        assertTrue(gate.tryStart(30_100))
+        gate.finish(30_100)
+        gate.reset()
+        assertTrue(gate.tryStart(30_101))
     }
 
     @Test fun shortTextsEmojiAndLinksAreSkipped() {
@@ -137,24 +182,5 @@ class TranslationLogicTest {
         assertNull(small.get("k1"))
         assertEquals(0, TranslationCache.fromJson("{not json").size())
         assertEquals(0, TranslationCache.fromJson(null).size())
-    }
-
-    @Test
-    fun modelDownloadProgressAddsUpDownloads() {
-        assertNull(ModelDownloadProgress.of(emptyList()))
-        val two = ModelDownloadProgress.of(listOf(ModelDownloadRow(10_485_760, 31_457_280, false), ModelDownloadRow(0, 31_457_280, true)))!!
-        assertEquals(10_485_760L, two.soFar)
-        assertEquals(62_914_560L, two.total)
-        assertEquals(1f / 6f, two.fraction!!, 0.0001f)
-        assertEquals(false, two.waiting)
-        assertEquals("10.0 of 60.0 MB", two.label())
-        // One size unknown: the bar can't be filled honestly.
-        val unknown = ModelDownloadProgress.of(listOf(ModelDownloadRow(5_242_880, -1, false), ModelDownloadRow(0, 100, false)))!!
-        assertNull(unknown.fraction)
-        assertEquals("5.0 MB", unknown.label())
-        // All waiting (Wi-Fi only on mobile data).
-        assertEquals(true, ModelDownloadProgress.of(listOf(ModelDownloadRow(0, 100, true)))!!.waiting)
-        // Never above 100 %.
-        assertEquals(1f, ModelDownloadProgress(200, 100, false).fraction!!, 0f)
     }
 }
