@@ -29,6 +29,7 @@ import com.zalom3ui.app.data.PendingShare
 import com.zalom3ui.app.data.SettingsStore
 import com.zalom3ui.app.data.ThreadRef
 import com.zalom3ui.app.data.effectiveReducedMotion
+import com.zalom3ui.app.data.parseRelayPairingUri
 import com.zalom3ui.app.data.systemReducedMotion
 import com.zalom3ui.app.security.AppLock
 import com.zalom3ui.app.security.AppLockPolicy
@@ -142,6 +143,7 @@ class MainActivity : ComponentActivity() {
         }
         handleOpenChat(intent)
         handleShareIntent(intent)
+        handleRelayPairingIntent(intent)
         if (trackStartup) {
             val decor = window.decorView
             decor.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
@@ -195,6 +197,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         handleOpenChat(intent)
         handleShareIntent(intent)
+        handleRelayPairingIntent(intent)
     }
 
     private fun triggerUnlock() {
@@ -257,6 +260,15 @@ class MainActivity : ComponentActivity() {
         if (text != null || uris.isNotEmpty()) {
             viewModel.setPendingShare(PendingShare(text = text, uris = uris, target = directTarget))
         }
+    }
+
+    /** Deep-link from scanning a Zalỏ Relay QR code (`zalom3ui://connect?url=...&token=...`). */
+    private fun handleRelayPairingIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val req = parseRelayPairingUri(intent.dataString) ?: return
+        intent.action = null
+        intent.data = null
+        viewModel.onRelayPairingRequest(req)
     }
 
     override fun onStart() {

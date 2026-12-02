@@ -28,6 +28,7 @@ import com.zalom3ui.app.data.Person
 import com.zalom3ui.app.data.PickedFile
 import com.zalom3ui.app.data.PollDetail
 import com.zalom3ui.app.data.Quote
+import com.zalom3ui.app.data.RelayPairingRequest
 import com.zalom3ui.app.data.ServerEvent
 import com.zalom3ui.app.data.ServerSettings
 import com.zalom3ui.app.data.SessionStatus
@@ -137,6 +138,8 @@ data class UiState(
     val scrollToMsgId: String? = null,
     /** Multiple messages queued for batch forwarding. */
     val forwardingMany: List<ChatMessage> = emptyList(),
+    /** Scanned Relay QR / deep-link pairing request waiting for user confirmation. */
+    val pendingRelayPairing: RelayPairingRequest? = null,
 )
 
 data class StickerSearch(
@@ -485,6 +488,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )
         rebuildClient()
         if (visible) startLiveUpdates()
+    }
+
+    /** Queues a scanned Relay QR / deep-link pairing request for user confirmation. */
+    fun onRelayPairingRequest(request: RelayPairingRequest) {
+        _state.update { it.copy(pendingRelayPairing = request) }
+    }
+
+    /** Applies the pending Relay pairing request, switching Zalỏ to Remote server mode. */
+    fun confirmRelayPairing() {
+        val req = _state.value.pendingRelayPairing ?: return
+        saveSettings(ServerSettings(onDevice = false, serverUrl = req.serverUrl, token = req.token))
+        _state.update { it.copy(pendingRelayPairing = null, notice = "Connected to relay server") }
+    }
+
+    fun dismissRelayPairing() {
+        _state.update { it.copy(pendingRelayPairing = null) }
     }
 
     /** Restarts the on-phone service and core, e.g. if it got stuck. */

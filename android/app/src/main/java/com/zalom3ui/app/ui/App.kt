@@ -9,15 +9,20 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import kotlinx.coroutines.flow.map
@@ -51,6 +56,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.zalom3ui.app.data.FoundUser
+import com.zalom3ui.app.data.RelayPairingRequest
 import com.zalom3ui.app.data.ThreadRef
 import com.zalom3ui.app.data.ThreadSummary
 import com.zalom3ui.app.perf.PerfMonitor
@@ -113,12 +119,45 @@ fun App(vm: AppViewModel) {
                 AppNav(vm)
             }
             HistorySyncHost(vm)
+            state.pendingRelayPairing?.let { req ->
+                RelayPairingDialog(
+                    request = req,
+                    onConfirm = vm::confirmRelayPairing,
+                    onDismiss = vm::dismissRelayPairing,
+                )
+            }
             SnackbarHost(
                 snackbar,
                 Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 72.dp),
             )
         }
     }
+}
+
+@Composable
+private fun RelayPairingDialog(
+    request: RelayPairingRequest,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Connect to Zalỏ Relay?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "This will switch Zalỏ to Remote server mode and connect using the scanned token.",
+                )
+                Text(
+                    text = request.serverUrl,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("Connect") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
