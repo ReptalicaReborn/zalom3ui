@@ -38,7 +38,7 @@ Developer shows only while Zalo runs on this phone and you are logged in.
 ## Before you start
 
 1. Open Settings → Stay connected. Choose **While open**. Now Zalỏ really disconnects when you close it. (With **Always** it never goes offline, so there is nothing to test.)
-2. Open Developer → Replay mode. Make sure it says `null`.
+2. Open Developer → Replay mode. Set it to `null` (the default is `page`).
 3. Open Developer → Replay log and press Clear.
 4. Open a few chats once, so Zalỏ has a newest message stored for 1:1 chats and for groups.
 
@@ -76,7 +76,9 @@ In this mode Zalỏ asks once with `null`. While the batch looks full and does n
 
 ## How to read the result
 
-Look at the 1:1 verdict first. Groups matter less: Zalỏ can also fetch group history separately.
+Look at the 1:1 verdict first. Groups matter less: after each connect Zalỏ also fetches the history of groups the
+replay may have left a hole in (the group catch-up in [architecture.md](architecture.md)), and opening a group fetches it
+once per connect.
 
 "While open" is safe as the default if both are true:
 
@@ -87,10 +89,13 @@ If `possible_gap` shows up after a typical gap in every mode, "While open" loses
 
 ## Which mode becomes the default
 
-- If `null` already gives `covered` or `nothing_missed`: keep `null`. Nothing changes in the code.
+`page` is the default today, because it asks exactly like `null` first and only pages back when an answer looks cut
+off.
+
+- If `null` already gives `covered` or `nothing_missed`: `null` would do, but `page` costs nothing extra then.
 - If `null` leaves a gap and `newest` gives `covered` or `nothing_missed`: make `newest` the default.
-- If only `page` closes the gap: make `page` the default. Note how many pages it needed. If it often needs all 5, the gap is probably too big to close.
-- If no mode closes the gap after 8 hours: do not change the default.
+- If only `page` closes the gap: keep `page`. Note how many pages it needed. If it often needs all 5, the gap is probably too big to close.
+- If no mode closes the gap after 8 hours: keep `page`.
 
 To change the default replay mode, change `ReplayMode::default()` in `rust/zalo-server/src/replay.rs`.
 

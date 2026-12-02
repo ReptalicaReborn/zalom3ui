@@ -2432,6 +2432,29 @@ impl ChatStore {
         best.map(|(ts, id)| (ts, id.to_string()))
     }
 
+    /// The timestamp of a conversation's newest stored message.
+    pub fn newest_message_ts(&self, kind: ThreadKind, id: &str) -> Option<i64> {
+        let s = self.inner.state.read().ok()?;
+        s.messages.get(&thread_key(kind, id))?.last().map(|m| m.ts)
+    }
+
+    /// The ids of the `n` groups with the newest stored messages, newest first.
+    pub fn recent_groups(&self, n: usize) -> Vec<String> {
+        let Ok(s) = self.inner.state.read() else {
+            return Vec::new();
+        };
+        let mut groups: Vec<(i64, &str)> = s
+            .messages
+            .values()
+            .filter_map(|list| {
+                let last = list.last()?;
+                (last.thread_kind == ThreadKind::Group).then_some((last.ts, last.thread_id.as_str()))
+            })
+            .collect();
+        groups.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        groups.into_iter().take(n).map(|(_, id)| id.to_string()).collect()
+    }
+
     /// Whether a message with this id is stored.
     pub fn has_message(&self, msg_id: &str) -> bool {
         self.inner

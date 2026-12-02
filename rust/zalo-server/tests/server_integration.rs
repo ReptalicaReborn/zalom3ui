@@ -389,7 +389,7 @@ async fn replay_debug_listener_pause_and_notify_window_endpoints() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NO_CONTENT);
 
-    // Replay mode: default null, settable, persisted, validated.
+    // Replay mode: default page, settable, persisted, validated.
     let mode: Value = client
         .get(url("/api/debug/replay-mode"))
         .header(AUTHORIZATION, &bearer)
@@ -399,19 +399,19 @@ async fn replay_debug_listener_pause_and_notify_window_endpoints() {
         .json()
         .await
         .unwrap();
-    assert_eq!(mode, json!({ "mode": "null" }));
+    assert_eq!(mode, json!({ "mode": "page" }));
     let resp = client
         .put(url("/api/debug/replay-mode"))
         .header(AUTHORIZATION, &bearer)
-        .json(&json!({ "mode": "page" }))
+        .json(&json!({ "mode": "null" }))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(resp.json::<Value>().await.unwrap(), json!({ "mode": "page" }));
+    assert_eq!(resp.json::<Value>().await.unwrap(), json!({ "mode": "null" }));
     assert!(fs::read_to_string(srv.data_dir.join("replay-mode.json"))
         .unwrap()
-        .contains("page"));
+        .contains("null"));
     let resp = client
         .put(url("/api/debug/replay-mode"))
         .header(AUTHORIZATION, &bearer)

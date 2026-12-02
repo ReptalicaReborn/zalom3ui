@@ -66,10 +66,10 @@ async fn connect_writes_a_report_with_what_we_had_and_what_came_back() {
             "request_old_messages:user:null",
             "request_old_messages:group:null"
         ],
-        "null mode is today's behavior"
+        "the first requests carry lastId null"
     );
     let rep = last_report(&r);
-    assert_eq!(rep.mode, ReplayMode::Null);
+    assert_eq!(rep.mode, ReplayMode::Page, "page is the default");
     assert_eq!(rep.user.newest_stored_ts, Some(1_000));
     assert_eq!(rep.user.newest_stored_id.as_deref(), Some("10"));
     assert_eq!(rep.group.newest_stored_id.as_deref(), Some("g5"));
@@ -279,10 +279,177 @@ async fn page_mode_gives_up_after_five_requests() {
 #[tokio::test(start_paused = true)]
 async fn null_mode_never_pages() {
     let r = listening();
+    r.session.replay().set_mode(ReplayMode::Null);
     r.ingest(incoming("1", 1_000, json!({}), false)).await;
     emit(&r, WsEvent::Connected).await;
     emit(&r, old_batch(ThreadType::User, user_msgs(5_000, 20))).await;
     assert_eq!(requests(&r).len(), 2);
+}
+
+// ---- group catch-up ----
+
+/// An incoming message in group `group`.
+fn group_msg(id: &str, ts: i64, group: &str) -> RawWsMessage {
+    let mut raw = incoming(id, ts, json!({ "idTo": group }), true);
+    raw.thread_id = group.to_string();
+    raw
+}
+
+/// The groups whose history was fetched, in order.
+fn history_fetches(r: &super::test_support::Rig) -> Vec<String> {
+    r.api
+        .calls_to("get_group_chat_history")
+        .into_iter()
+        .map(|args| args[0].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// Lets the catch-up's settle wait (and the pauses between fetches) run out.
+async fn after_catchup() {
+    for _ in 0..40 {
+        tokio::time::advance(Duration::from_millis(250)).await;
+        settle().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_group_whose_replay_starts_after_what_we_had_gets_its_history_fetched() {
+    let r = listening();
+    r.ingest(group_msg("a1", 1_000, "ga")).await;
+    r.ingest(group_msg("b1", 5_000, "gb")).await;
+    emit(&r, WsEvent::Connected).await;
+    // ga: the batch starts at 3 000, after ga's newest (1 000): maybe a hole. gb had 5 000, so the
+    // batch covers it. gc is new to us.
+    emit(
+        &r,
+        old_batch(
+            ThreadType::Group,
+            vec![
+                group_msg("a2", 3_000, "ga"),
+                group_msg("b2", 4_000, "gb"),
+                group_msg("b1", 5_000, "gb"),
+                group_msg("a3", 6_000, "ga"),
+                group_msg("c1", 6_500, "gc"),
+            ],
+        ),
+    )
+    .await;
+    assert!(history_fetches(&r).is_empty(), "waits for the replay to settle");
+    after_catchup().await;
+    assert_eq!(history_fetches(&r), vec!["ga", "gc"]);
+
+    // Opening ga in the same connect does not fetch it again; opening gb does, once.
+    r.session.get_messages(ThreadKind::Group, "ga", None, None).await.unwrap();
+    r.session.get_messages(ThreadKind::Group, "gb", None, None).await.unwrap();
+    r.session.get_messages(ThreadKind::Group, "gb", None, None).await.unwrap();
+    settle().await;
+    assert_eq!(history_fetches(&r), vec!["ga", "gc", "gb"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_fetched_history_fills_the_hole_the_replay_left() {
+    let r = listening();
+    r.ingest(group_msg("a1", 1_000, "ga")).await;
+    r.api.respond(
+        "get_group_chat_history",
+        json!({ "groupMsgs": [
+            { "threadId": "ga", "data": group_msg("a2", 2_000, "ga").data },
+            { "threadId": "ga", "data": group_msg("a3", 3_000, "ga").data },
+        ] }),
+    );
+    emit(&r, WsEvent::Connected).await;
+    emit(&r, old_batch(ThreadType::Group, vec![group_msg("a4", 4_000, "ga")])).await;
+    after_catchup().await;
+    let ids: Vec<String> = r
+        .store
+        .get_messages(ThreadKind::Group, "ga", None, None)
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert_eq!(ids, vec!["a1", "a2", "a3", "a4"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cut_off_group_replay_checks_the_groups_active_before_it() {
+    let r = listening();
+    r.session.replay().set_mode(ReplayMode::Null);
+    for (i, g) in ["g1", "g2", "g3"].iter().enumerate() {
+        r.ingest(group_msg(&format!("{g}-old"), 1_000 + i as i64, g)).await;
+    }
+    emit(&r, WsEvent::Connected).await;
+    // Everything replayed is newer than what we had: the replay does not reach back, so the groups
+    // active before it (g3 newest first) may have lost messages that were cut off entirely.
+    emit(&r, old_batch(ThreadType::Group, vec![group_msg("x1", 9_000, "gx")])).await;
+    after_catchup().await;
+    let mut fetched = history_fetches(&r);
+    assert_eq!(fetched.remove(0), "gx", "the replayed group first");
+    assert_eq!(fetched, vec!["g3", "g2", "g1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_replay_that_reaches_back_fetches_nothing_extra() {
+    let r = listening();
+    r.ingest(group_msg("a1", 1_000, "ga")).await;
+    r.ingest(group_msg("b1", 2_000, "gb")).await;
+    emit(&r, WsEvent::Connected).await;
+    emit(
+        &r,
+        old_batch(
+            ThreadType::Group,
+            vec![group_msg("b1", 2_000, "gb"), group_msg("b2", 3_000, "gb")],
+        ),
+    )
+    .await;
+    after_catchup().await;
+    assert!(history_fetches(&r).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn opening_a_big_group_fetches_its_history_once_per_connect() {
+    let r = listening();
+    for i in 0..40 {
+        r.ingest(group_msg(&format!("m{i}"), 1_000 + i, "ga")).await;
+    }
+    emit(&r, WsEvent::Connected).await;
+    emit(&r, old_batch(ThreadType::Group, vec![])).await;
+    after_catchup().await;
+    assert!(history_fetches(&r).is_empty());
+
+    r.session.get_messages(ThreadKind::Group, "ga", None, None).await.unwrap();
+    r.session.get_messages(ThreadKind::Group, "ga", None, None).await.unwrap();
+    settle().await;
+    assert_eq!(history_fetches(&r), vec!["ga"], "once, in the background");
+
+    // After a reconnect (time offline), the next open asks again.
+    emit(&r, WsEvent::Connected).await;
+    r.session.get_messages(ThreadKind::Group, "ga", None, None).await.unwrap();
+    settle().await;
+    assert_eq!(history_fetches(&r), vec!["ga", "ga"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_catch_up_stops_at_its_cap_and_with_the_connect() {
+    let r = listening();
+    emit(&r, WsEvent::Connected).await;
+    let batch: Vec<RawWsMessage> = (0..50)
+        .map(|i| group_msg(&format!("n{i}"), 1_000 + i, &format!("g{i}")))
+        .collect();
+    emit(&r, old_batch(ThreadType::Group, batch)).await;
+    for _ in 0..100 {
+        tokio::time::advance(Duration::from_millis(250)).await;
+        settle().await;
+    }
+    assert_eq!(history_fetches(&r).len(), super::group_catchup::MAX_CATCHUP_GROUPS);
+
+    // A new connect stops the old worker: only what the new connect queues is fetched.
+    emit(&r, WsEvent::Connected).await;
+    let batch: Vec<RawWsMessage> = (0..5)
+        .map(|i| group_msg(&format!("p{i}"), 900 + i, &format!("h{i}")))
+        .collect();
+    emit(&r, old_batch(ThreadType::Group, batch)).await;
+    emit(&r, WsEvent::Connected).await;
+    after_catchup().await;
+    assert_eq!(history_fetches(&r).len(), super::group_catchup::MAX_CATCHUP_GROUPS);
 }
 
 // ---- pause / resume ----

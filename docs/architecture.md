@@ -119,9 +119,16 @@ detector is `extract_otp_code` in `store.rs`, mirrored by `extractOtpCode` in `u
   replay, every batch Zalo sent back (count, oldest and newest time and id, how many were already stored), and a
   verdict per kind: `covered` (the replay reaches back to what we had, so no gap), `possible_gap` (a full batch that
   doesn't reach back), `nothing_missed` or `unknown`. `GET /api/debug/replay-log` shows the last 50. No message text.
-- **Replay mode** (`PUT /api/debug/replay-mode`), for the replay test: `null` asks once with `lastId: null` (what Zalo
-  Web is assumed to do, and the default); `newest` sends the newest stored message id as `lastId`; `page` asks again
-  with the oldest id of a full batch that doesn't overlap, up to 5 times.
+- **Replay mode** (`PUT /api/debug/replay-mode`), for the replay test: `null` asks once with `lastId: null`; `newest`
+  sends the newest stored message id as `lastId`; `page` (the default) asks like `null`, then again with the oldest id
+  of a full batch that doesn't overlap, up to 5 times. `page` only adds requests when an answer looks cut off, so it
+  never gets less than `null`.
+- **Group catch-up** (`rust/zalo-server/src/session/group_catchup.rs`). The group replay is one answer for all groups
+  and Zalo cuts it off, so a busy group can come back with only its newest messages. Groups have a history endpoint
+  (`/api/group/history`, the newest 50), so a few seconds after each connect the core fetches it, one group at a time,
+  for each replayed group whose batch starts after the newest message we had of it, and, when the group replay as a
+  whole doesn't reach back to what we had, for the 10 groups most recently active before the connect. At most 30
+  groups per connect. A connect also lets opening a group fetch its history once more, whatever is cached.
 - **Drops.** If the socket closes unexpectedly, the session reconnects with one tracked task: 5 s, doubling up to
   5 minutes, with a little jitter, reset after a successful connect. `POST /api/retry` (sent by the app when the network
   comes back) skips the wait. Logout, a new login and `POST /api/reconnect` cancel it.

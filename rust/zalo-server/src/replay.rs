@@ -14,9 +14,9 @@
 //! and rendered as plain text by `GET /api/debug/replay-log`. **No message content is recorded:**
 //! ids, counts, timestamps and kinds only.
 //!
-//! [`ReplayMode`] (`PUT /api/debug/replay-mode`) selects the experiment: `null` (today's request
-//! with `lastId: null`), `newest` (`lastId` = newest stored id of that kind) or `page` (`null`
-//! first, then page back with the oldest id of each full, non-overlapping batch, up to
+//! [`ReplayMode`] (`PUT /api/debug/replay-mode`) selects the experiment: `null` (one request
+//! with `lastId: null`), `newest` (`lastId` = newest stored id of that kind) or `page`, the default
+//! (`null` first, then page back with the oldest id of each full, non-overlapping batch, up to
 //! [`MAX_PAGES`] requests per kind).
 
 use std::fs;
@@ -48,12 +48,14 @@ const CLOCK_FILE: &str = "listener-state.json";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplayMode {
-    /// `lastId: null`, once (today's behavior).
-    #[default]
+    /// `lastId: null`, once (the behavior before `page` became the default).
     Null,
     /// `lastId` = the newest stored message id of that kind.
     Newest,
-    /// `null` first, then keep paging back while a batch looks full and does not overlap.
+    /// `null` first, then keep paging back while a batch looks full and does not overlap. The
+    /// default: its first request is the `null` one, and it only asks again when an answer looks
+    /// cut off, so it never gets less than `null` does.
+    #[default]
     Page,
 }
 
@@ -632,6 +634,24 @@ impl ReplayHub {
         next
     }
 
+    /// Whether the latest connect's replay of `kind` reached back to the newest message we had
+    /// before it: `Some(true)` when a batch overlaps it or Zalo replayed nothing, `Some(false)`
+    /// when everything replayed is newer (Zalo cut the replay off, or it is time-bounded), `None`
+    /// when no batch came back yet or nothing was stored to compare with.
+    pub fn reaches_back(&self, kind: ThreadKind) -> Option<bool> {
+        let st = self.lock();
+        let kr = st.reports.last()?.kind(kind);
+        let received: Vec<&PageRecord> = kr.pages.iter().filter(|p| p.received).collect();
+        if received.is_empty() {
+            return None;
+        }
+        let Some(oldest) = received.iter().filter_map(|p| p.oldest_ts).min() else {
+            return Some(true);
+        };
+        let before = kr.newest_stored_ts?;
+        Some(oldest <= before)
+    }
+
     /// The listener closed or was paused.
     pub fn note_disconnected(&self, now: i64) {
         self.lock().clock.on_disconnected(now);
@@ -827,7 +847,7 @@ mod tests {
         assert_eq!(ReplayMode::parse(&json!("page")), Some(ReplayMode::Page));
         assert_eq!(ReplayMode::parse(&json!("all")), None);
         assert_eq!(ReplayMode::parse(&json!(3)), None);
-        assert_eq!(ReplayMode::default(), ReplayMode::Null);
+        assert_eq!(ReplayMode::default(), ReplayMode::Page);
     }
 
     #[test]
@@ -903,9 +923,34 @@ mod tests {
     }
 
     #[test]
+    fn reaches_back_says_whether_the_replay_overlaps_what_we_had() {
+        let dir = temp_dir();
+        let hub = ReplayHub::open(&dir, 1_000);
+        assert_eq!(hub.reaches_back(ThreadKind::Group), None, "no report yet");
+        hub.begin(5_000, None, Some((100, "g9".into())));
+        assert_eq!(hub.reaches_back(ThreadKind::Group), None, "no reply yet");
+        hub.record_batch(5_100, ThreadKind::Group, stats(&[(300, "g12", false), (200, "g11", false)]));
+        assert_eq!(hub.reaches_back(ThreadKind::Group), Some(false), "all newer than g9");
+
+        hub.begin(6_000, None, Some((300, "g12".into())));
+        hub.record_batch(6_100, ThreadKind::Group, stats(&[(300, "g12", true), (400, "g13", false)]));
+        assert_eq!(hub.reaches_back(ThreadKind::Group), Some(true));
+
+        hub.begin(7_000, None, Some((400, "g13".into())));
+        hub.record_batch(7_100, ThreadKind::Group, BatchStats::default());
+        assert_eq!(hub.reaches_back(ThreadKind::Group), Some(true), "nothing replayed");
+
+        hub.begin(8_000, None, None);
+        hub.record_batch(8_100, ThreadKind::Group, stats(&[(500, "g14", false)]));
+        assert_eq!(hub.reaches_back(ThreadKind::Group), None, "nothing stored to compare with");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn null_mode_plans_null_and_records_the_batch() {
         let dir = temp_dir();
         let hub = ReplayHub::open(&dir, 1_000);
+        hub.set_mode(ReplayMode::Null);
         let plan = hub.begin(5_000, Some((100, "u9".into())), None);
         assert_eq!(
             plan,

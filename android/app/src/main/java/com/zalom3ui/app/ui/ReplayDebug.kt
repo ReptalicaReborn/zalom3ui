@@ -47,9 +47,9 @@ import kotlinx.coroutines.launch
 
 /** The replay-request modes the experiment can run (see docs/replay-test.md), as the server names them. */
 private val REPLAY_MODES = listOf(
-    Triple("null", "null (default)", "Ask Zalo for old messages the way the app always has. Used first."),
+    Triple("null", "null", "Ask Zalo for old messages once, without paging back."),
     Triple("newest", "newest", "Ask for messages after the newest one stored, per chat kind."),
-    Triple("page", "page", "Ask like null, then keep paging back (up to 5 requests) while a batch looks full and has no overlap."),
+    Triple("page", "page (default)", "Ask like null, then keep paging back (up to 5 requests) while a batch looks full and has no overlap."),
 )
 
 /**
@@ -132,7 +132,7 @@ private fun ClearReplayLogRow() {
 private fun ReplayModeRow() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var mode by remember { mutableStateOf("null") }
+    var mode by remember { mutableStateOf("page") }
     var picking by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { runCatching { ApiClient.onDevice(context).replayMode() }.onSuccess { mode = it } }
     ListItem(

@@ -52,8 +52,7 @@ const GROUP_BOARD_CACHE_TTL: Duration = Duration::from_secs(60);
 const MAX_GROUP_BOARD_CACHE: usize = 128;
 const MAX_POLL_GROUPS_CACHE: usize = 500;
 const MAX_LOOKED_UP_USERS: usize = 2_000;
-/// Opening a group with fewer cached messages than this fetches its history from Zalo (once a session).
-const GROUP_HISTORY_MIN_CACHED: usize = 20;
+/// The most groups remembered as having had their history fetched this connect (the set then starts over).
 const MAX_GROUP_HISTORY_FETCHED: usize = 2_000;
 /// The most `message` events one `messages` event carries (a long replay goes out in several).
 const MAX_MESSAGE_BATCH: usize = 200;
@@ -202,6 +201,7 @@ enum Ingested {
     Message {
         ts: i64,
         id: String,
+        thread_id: String,
         already_stored: bool,
     },
     /// A recall; it carries no timestamp of the message it recalls.
@@ -234,9 +234,11 @@ struct SessionInner {
     sticker_order: VecDeque<i64>,
     viewing: Option<(String, i64)>,
     looked_up_users: HashSet<String>,
-    /// Groups whose server history was fetched (or is being fetched) this session, so opening a
-    /// small group does not ask Zalo again each time (see [`ZaloSession::get_messages`]).
+    /// Groups whose server history was fetched (or is being fetched) since the chat socket last
+    /// connected, so opening a group asks Zalo once per connect (see [`ZaloSession::get_messages`]).
     group_history_fetched: HashSet<String>,
+    /// The background group history fetches after a connect (see `session/group_catchup.rs`).
+    catchup: group_catchup::GroupCatchup,
     /// The chat listener is paused (or will be once the login in flight completes): no listener,
     /// no reconnects, credentials and login intact.
     pause_requested: bool,
@@ -315,6 +317,7 @@ impl Default for SessionInner {
             viewing: None,
             looked_up_users: HashSet::new(),
             group_history_fetched: HashSet::new(),
+            catchup: group_catchup::GroupCatchup::default(),
             pause_requested: false,
             notify_window: None,
             connected_at: 0,
@@ -894,6 +897,7 @@ impl ZaloSession {
                 s.viewing = None;
                 s.looked_up_users.clear();
                 s.group_history_fetched.clear();
+                s.catchup = group_catchup::GroupCatchup::default();
                 s.status = SessionStatus::default();
             }
         }
@@ -1218,6 +1222,8 @@ impl ZaloSession {
                     st.state = SessionState::Ready;
                     st.error = None;
                 });
+                // Groups: their history fills what the replay leaves out (group_catchup.rs).
+                self.begin_group_catchup(generation);
                 // Replay what we missed, and write the replay report for this connect.
                 let plan = self.replay.begin(
                     now_ms(),
@@ -1247,15 +1253,38 @@ impl ZaloSession {
                 thread_type,
                 messages,
             } => {
+                // Each group in the batch with the newest message we had of it, before the batch.
+                let mut groups_before: Vec<(String, Option<i64>)> = Vec::new();
+                if thread_type == ThreadType::Group {
+                    for raw in &messages {
+                        if !groups_before.iter().any(|(id, _)| *id == raw.thread_id) {
+                            let newest = self.store.newest_message_ts(ThreadKind::Group, &raw.thread_id);
+                            groups_before.push((raw.thread_id.clone(), newest));
+                        }
+                    }
+                }
                 let mut stats = BatchStats::default();
+                let mut timed_groups: HashSet<String> = HashSet::new();
                 self.ingest_batch(messages, true, generation, |ingested| match ingested {
                     Ingested::Message {
                         ts,
                         id,
+                        thread_id,
                         already_stored,
-                    } => stats.add(ts, &id, already_stored),
+                    } => {
+                        stats.add(ts, &id, already_stored);
+                        timed_groups.insert(thread_id);
+                    }
                     Ingested::Undo { already_stored } => stats.add_untimed(already_stored),
                 });
+                if thread_type == ThreadType::Group {
+                    groups_before.retain(|(id, _)| timed_groups.contains(id));
+                    let batch_oldest = stats.oldest.as_ref().map(|(ts, _)| *ts);
+                    let gaps = group_catchup::groups_with_possible_gap(groups_before, batch_oldest);
+                    if !gaps.is_empty() {
+                        self.queue_group_catchup(gaps, generation);
+                    }
+                }
                 let kind = from_thread_type(thread_type);
                 if let Some(last_id) = self.replay.record_batch(now_ms(), kind, stats) {
                     handle.request_old_messages(thread_type, Some(last_id));
@@ -1658,6 +1687,7 @@ impl ZaloSession {
         let outcome = Ingested::Message {
             ts: msg.ts,
             id: msg.id.clone(),
+            thread_id: msg.thread_id.clone(),
             already_stored,
         };
         let public_msg = if already_stored {
@@ -2515,27 +2545,33 @@ impl ZaloSession {
         before: Option<i64>,
         limit: Option<usize>,
     ) -> Result<(Option<ThreadInfo>, Vec<ChatMessage>), HttpError> {
-        if kind == ThreadKind::Group && before.is_none() {
+        // Once per connect, whatever is cached: time offline can leave a hole in a group the
+        // replay did not fill, even one with plenty of messages stored.
+        if kind == ThreadKind::Group && before.is_none() && self.claim_group_history(id) {
             let cached = self.store.message_count(kind, id);
-            if cached < GROUP_HISTORY_MIN_CACHED && self.claim_group_history(id) {
-                if cached == 0 {
-                    // Nothing to show yet: wait for the history, the chat would open empty otherwise.
-                    if let Err(err) = self.fetch_group_history(id, Some(50)).await {
-                        warn!("Group history failed for {id}: {err}");
-                        self.release_group_history(id);
-                    }
-                } else {
-                    // Answer with what is cached now; the fetched messages arrive as message events.
-                    // Waiting here held the chat open for as long as Zalo took (seconds on a slow link).
-                    let session = Arc::clone(self);
-                    let group_id = id.to_string();
-                    tokio::spawn(async move {
-                        if let Err(err) = session.fetch_group_history(&group_id, Some(50)).await {
-                            warn!("Group history failed for {group_id}: {err}");
-                            session.release_group_history(&group_id);
-                        }
-                    });
+            if cached == 0 {
+                // Nothing to show yet: wait for the history, the chat would open empty otherwise.
+                if let Err(err) = self
+                    .fetch_group_history(id, Some(group_catchup::GROUP_HISTORY_COUNT))
+                    .await
+                {
+                    warn!("Group history failed for {id}: {err}");
+                    self.release_group_history(id);
                 }
+            } else {
+                // Answer with what is cached now; the fetched messages arrive as message events.
+                // Waiting here held the chat open for as long as Zalo took (seconds on a slow link).
+                let session = Arc::clone(self);
+                let group_id = id.to_string();
+                tokio::spawn(async move {
+                    if let Err(err) = session
+                        .fetch_group_history(&group_id, Some(group_catchup::GROUP_HISTORY_COUNT))
+                        .await
+                    {
+                        warn!("Group history failed for {group_id}: {err}");
+                        session.release_group_history(&group_id);
+                    }
+                });
             }
         }
         Ok((
@@ -2544,7 +2580,7 @@ impl ZaloSession {
         ))
     }
 
-    /// Marks `group_id`'s history as fetched this session; false when it already was.
+    /// Marks `group_id`'s history as fetched this connect; false when it already was.
     fn claim_group_history(&self, group_id: &str) -> bool {
         let Ok(mut s) = self.inner.write() else {
             return true;
@@ -5130,6 +5166,7 @@ mod tests {
 }
 
 pub mod labels;
+mod group_catchup;
 
 #[cfg(test)]
 mod reconnect_tests;

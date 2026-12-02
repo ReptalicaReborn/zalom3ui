@@ -129,7 +129,7 @@ class ApiClient internal constructor(rawTransport: Transport) {
     /** `"null"`, `"newest"` or `"page"`: which `lastId` the replay requests carry. */
     suspend fun replayMode(): String {
         val body = transport.execute("GET", path("debug", "replay-mode")).let { it.body }
-        return json.parseToJsonElement(body).jsonObject["mode"]?.jsonPrimitive?.content ?: "null"
+        return json.parseToJsonElement(body).jsonObject["mode"]?.jsonPrimitive?.content ?: "page"
     }
 
     suspend fun setReplayMode(mode: String) {
