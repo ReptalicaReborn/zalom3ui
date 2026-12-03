@@ -224,6 +224,8 @@ struct SessionInner {
     /// as `status.resuming`, see [`SessionInner::sync_resuming`].
     resuming: bool,
     members: HashMap<String, (i64, Vec<GroupMember>)>,
+    /// Owner, deputies and permission settings of the groups in `members`, from the same fetch.
+    group_roles: HashMap<String, GroupRoles>,
     group_member_ids: HashMap<String, HashSet<String>>,
     last_online_cache: HashMap<String, (Instant, Option<i64>)>,
     group_board_cache: HashMap<(String, Option<u32>, Option<u32>), (Instant, Vec<BoardItem>)>,
@@ -280,6 +282,49 @@ impl SessionInner {
     }
 }
 
+/// Who runs a group and what members may do there, as Zalo's group info (`getmg-v2`) reports it:
+/// `creatorId`, `adminIds` (the deputies) and `setting` (e.g. `blockName`, `setTopicOnly`,
+/// `lockCreatePost`, `lockCreatePoll`, `lockSendMsg`; 1 = members may not). Clients use it to offer
+/// only the group actions Zalo will accept from this account.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct GroupRoles {
+    creator_id: String,
+    deputy_ids: Vec<String>,
+    settings: Value,
+}
+
+impl GroupRoles {
+    fn from_group_info(info: &Value) -> Self {
+        let creator_id = info.get("creatorId").map(val_to_string).unwrap_or_default();
+        let deputy_ids = info
+            .get("adminIds")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .map(val_to_string)
+                    .filter(|id| !id.is_empty() && *id != creator_id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            creator_id,
+            deputy_ids,
+            settings: info.get("setting").cloned().unwrap_or(Value::Null),
+        }
+    }
+
+    /// `owner`, `deputy` or `member` for `own_id`.
+    fn role_of(&self, own_id: &str) -> &'static str {
+        if !own_id.is_empty() && self.creator_id == own_id {
+            "owner"
+        } else if self.deputy_ids.iter().any(|id| id == own_id) {
+            "deputy"
+        } else {
+            "member"
+        }
+    }
+}
+
 /// While open, replayed messages may notify (see [`ZaloSession::set_notify_window`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NotifyWindow {
@@ -304,6 +349,7 @@ impl Default for SessionInner {
             generation: 0,
             resuming: false,
             members: HashMap::new(),
+            group_roles: HashMap::new(),
             group_member_ids: HashMap::new(),
             last_online_cache: HashMap::new(),
             group_board_cache: HashMap::new(),
@@ -883,6 +929,7 @@ impl ZaloSession {
                 s.notify_window = None;
                 s.client = None;
                 s.members.clear();
+                s.group_roles.clear();
                 s.group_member_ids.clear();
                 s.last_online_cache.clear();
                 s.group_board_cache.clear();
@@ -2328,7 +2375,19 @@ impl ZaloSession {
             }
             ThreadKind::Group => {
                 let members = self.group_members(id).await?;
-                Ok(json!({ "members": members }))
+                let mut info = json!({ "members": members });
+                // `group_members` just stored the roles from the same fetch (or its cached one).
+                let roles = self.inner.read().ok().and_then(|s| s.group_roles.get(id).cloned());
+                if let Some(roles) = roles {
+                    let own_id = self.own_id().unwrap_or_default();
+                    info["ownRole"] = json!(roles.role_of(&own_id));
+                    if !roles.creator_id.is_empty() {
+                        info["creatorId"] = json!(roles.creator_id);
+                    }
+                    info["deputies"] = json!(roles.deputy_ids);
+                    info["settings"] = roles.settings;
+                }
+                Ok(info)
             }
         }
     }
@@ -2425,6 +2484,7 @@ impl ZaloSession {
             .get("gridInfoMap")
             .and_then(|m| m.get(group_id))
             .ok_or_else(|| HttpError::not_found("Group not found"))?;
+        let roles = GroupRoles::from_group_info(info);
         let mut member_id_set = extract_group_member_ids(info);
 
         let mut list: Vec<GroupMember> = info
@@ -2501,6 +2561,11 @@ impl ZaloSession {
                 }
             }
             s.members.insert(group_id.to_string(), (now, list.clone()));
+            // Roles live and die with the members entry (deputy changes drop both).
+            let inner = &mut *s;
+            let members = &inner.members;
+            inner.group_roles.retain(|k, _| members.contains_key(k));
+            inner.group_roles.insert(group_id.to_string(), roles);
             if !member_id_set.is_empty() {
                 s.group_member_ids.insert(group_id.to_string(), member_id_set);
             }

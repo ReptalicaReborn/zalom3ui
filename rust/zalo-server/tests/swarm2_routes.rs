@@ -516,6 +516,58 @@ async fn messaging_ttl_card_link_and_media_forward_routes() {
 }
 
 #[tokio::test]
+async fn group_thread_info_reports_owner_deputies_settings_and_own_role() {
+    let t = TestApp::new();
+    t.api.respond(
+        "get_group_info",
+        json!({
+            "gridInfoMap": {
+                "g_owned": {
+                    "creatorId": "me",
+                    "adminIds": ["me", "u2"],
+                    "setting": { "blockName": 1, "lockCreatePoll": 0 },
+                    "currentMems": [{ "id": "u2", "dName": "Deputy Dan" }, { "id": "me", "dName": "Me" }]
+                },
+                "g_deputy": {
+                    "creatorId": "u1",
+                    "adminIds": ["me"],
+                    "currentMems": [{ "id": "u1", "dName": "Owner Olga" }]
+                },
+                "g_member": {
+                    "creatorId": "u1",
+                    "adminIds": ["u2"],
+                    "setting": { "setTopicOnly": 1 },
+                    "currentMems": [{ "id": "u1", "dName": "Owner Olga" }, { "id": "u2", "dName": "Deputy Dan" }]
+                }
+            }
+        }),
+    );
+
+    let (status, owned) = t.req(Method::GET, "/api/threads/group/g_owned/info", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(owned["ownRole"], "owner");
+    assert_eq!(owned["creatorId"], "me");
+    // The creator isn't listed again among the deputies.
+    assert_eq!(owned["deputies"], json!(["u2"]));
+    assert_eq!(owned["settings"]["blockName"], 1);
+
+    let (_, deputy) = t.req(Method::GET, "/api/threads/group/g_deputy/info", None).await;
+    assert_eq!(deputy["ownRole"], "deputy");
+    assert_eq!(deputy["deputies"], json!(["me"]));
+    assert_eq!(deputy["settings"], Value::Null);
+
+    let (_, member) = t.req(Method::GET, "/api/threads/group/g_member/info", None).await;
+    assert_eq!(member["ownRole"], "member");
+    assert_eq!(member["creatorId"], "u1");
+    assert_eq!(member["settings"]["setTopicOnly"], 1);
+    assert_eq!(member["members"].as_array().map(Vec::len), Some(2));
+
+    // A second open is served from the member cache and still knows the roles.
+    let (_, again) = t.req(Method::GET, "/api/threads/group/g_member/info", None).await;
+    assert_eq!(again["ownRole"], "member");
+}
+
+#[tokio::test]
 async fn user_thread_info_includes_common_groups_from_cached_groups() {
     let t = TestApp::new();
     t.store.upsert_thread(ThreadInfo {
