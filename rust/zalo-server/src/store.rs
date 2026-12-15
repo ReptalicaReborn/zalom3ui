@@ -1696,6 +1696,19 @@ where
     Ok(out)
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ThreadCacheSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_message: Option<StoredMessage>,
+    #[serde(default)]
+    message_count: usize,
+    #[serde(default)]
+    has_only_history: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unread_timestamps: Vec<i64>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MetaFile {
@@ -1720,6 +1733,9 @@ struct MetaFile {
     /// Per-thread ids of messages deleted "for me" (tombstones, so replay can't resurrect them).
     #[serde(default)]
     deleted_ids: HashMap<String, Vec<String>>,
+    /// Cached per-thread metadata so startup and thread listing need not parse `<hex>.json` files.
+    #[serde(default)]
+    thread_summaries: HashMap<String, ThreadCacheSummary>,
 }
 
 #[derive(Serialize)]
@@ -1737,6 +1753,8 @@ struct MetaFileRef<'a> {
     official_accounts: Vec<&'a str>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     deleted_ids: &'a HashMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    thread_summaries: &'a HashMap<String, ThreadCacheSummary>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1816,6 +1834,10 @@ impl StorePaths {
 struct StoreState {
     threads: HashMap<String, ThreadInfo>,
     messages: HashMap<String, Vec<StoredMessage>>,
+    /// Per-thread cached summary metadata for both loaded and unloaded threads.
+    thread_summaries: HashMap<String, ThreadCacheSummary>,
+    /// Thread keys whose `<hex>.json` file exists on disk but has not been hydrated into `messages`.
+    unloaded_threads: HashSet<String>,
     read_up_to: HashMap<String, i64>,
     pinned: HashSet<String>,
     muted_until: HashMap<String, i64>,
@@ -1824,8 +1846,8 @@ struct StoreState {
     official_accounts: HashSet<String>,
     /// thread key -> ids deleted for me (insertion order, capped at `MAX_TOMBSTONES_PER_THREAD`).
     deleted_ids: HashMap<String, Vec<String>>,
-    /// message id -> thread key
-    index: HashMap<String, String>,
+    /// message id -> (thread key, timestamp)
+    index: HashMap<String, (String, i64)>,
     own_id: Option<String>,
     message_cap: usize,
     /// Dirty tracking for incremental persistence.
@@ -1883,21 +1905,53 @@ impl StoreState {
 
     fn has_only_history(&self, kind: ThreadKind, id: &str) -> bool {
         let key = thread_key(kind, id);
-        match self.messages.get(&key) {
-            None => true,
-            Some(list) => list.iter().all(|m| m.raw.is_none()),
+        if let Some(list) = self.messages.get(&key) {
+            list.iter().all(|m| m.raw.is_none())
+        } else if let Some(summary) = self.thread_summaries.get(&key) {
+            summary.has_only_history
+        } else {
+            true
         }
     }
 
     fn unread_count(&self, key: &str) -> usize {
         let read_ts = self.read_up_to.get(key).copied().unwrap_or(0);
-        self.messages
+        if let Some(list) = self.messages.get(key) {
+            let start = list.partition_point(|m| m.ts <= read_ts);
+            list[start..].iter().filter(|m| !m.is_self).count()
+        } else if let Some(summary) = self.thread_summaries.get(key) {
+            summary
+                .unread_timestamps
+                .iter()
+                .filter(|&&ts| ts > read_ts)
+                .count()
+        } else {
+            0
+        }
+    }
+
+    fn refresh_thread_summary(&mut self, key: &str, has_paths: bool) -> bool {
+        let read_ts = self.read_up_to.get(key).copied().unwrap_or(0);
+        let new_summary = self
+            .messages
             .get(key)
-            .map(|list| {
-                let start = list.partition_point(|m| m.ts <= read_ts);
-                list[start..].iter().filter(|m| !m.is_self).count()
-            })
-            .unwrap_or(0)
+            .filter(|list| !list.is_empty())
+            .map(|list| build_thread_summary(list, read_ts));
+        let changed = match new_summary {
+            Some(summary) => {
+                if self.thread_summaries.get(key) != Some(&summary) {
+                    self.thread_summaries.insert(key.to_string(), summary);
+                    true
+                } else {
+                    false
+                }
+            }
+            None => self.thread_summaries.remove(key).is_some(),
+        };
+        if changed {
+            self.meta_changed(has_paths);
+        }
+        changed
     }
 
     fn meta_json(&self) -> String {
@@ -1922,6 +1976,7 @@ impl StoreState {
             },
             official_accounts,
             deleted_ids: &self.deleted_ids,
+            thread_summaries: &self.thread_summaries,
         };
         serde_json::to_string(&meta).unwrap_or_else(|_| "{}".to_string())
     }
@@ -1938,7 +1993,7 @@ impl StoreState {
         serde_json::to_string(&tf).ok()
     }
 
-    fn apply_meta(&mut self, meta: MetaFile) {
+    fn apply_meta(&mut self, mut meta: MetaFile) {
         self.threads = meta.threads;
         self.read_up_to = meta.read_up_to;
         self.pinned = meta.pinned.into_iter().collect();
@@ -1946,6 +2001,12 @@ impl StoreState {
         self.marked_unread = meta.marked_unread.into_iter().collect();
         self.official_accounts = meta.official_accounts.into_iter().collect();
         self.deleted_ids = meta.deleted_ids;
+        for summary in meta.thread_summaries.values_mut() {
+            if let Some(m) = summary.last_message.as_mut() {
+                slim_loaded_raw(m);
+            }
+        }
+        self.thread_summaries = meta.thread_summaries;
         if let Some(cap) = meta.message_cap {
             if cap > MAX_MESSAGES_PER_THREAD {
                 self.message_cap = cap;
@@ -1959,7 +2020,10 @@ impl StoreState {
         let prev = self.read_up_to.get(&key).copied().unwrap_or(0);
         let advanced = prev < up_to;
         if advanced {
-            self.read_up_to.insert(key, up_to);
+            self.read_up_to.insert(key.clone(), up_to);
+            if let Some(summary) = self.thread_summaries.get_mut(&key) {
+                summary.unread_timestamps.retain(|&ts| ts > up_to);
+            }
         }
         if was_marked_unread || advanced {
             self.meta_changed(has_paths);
@@ -2016,7 +2080,7 @@ impl ChatStore {
             }),
         };
         store.load();
-        store.purge_delete_sync_records();
+        store.purge_loaded_delete_sync_records();
         store
     }
 
@@ -2127,11 +2191,13 @@ impl ChatStore {
             }
             if let Some(list) = s.messages.remove(&key) {
                 for m in list {
-                    if s.index.get(&m.id).map(String::as_str) == Some(key.as_str()) {
+                    if s.index.get(&m.id).map(|(k, _)| k.as_str()) == Some(key.as_str()) {
                         s.index.remove(&m.id);
                     }
                 }
             }
+            s.unloaded_threads.remove(&key);
+            s.thread_summaries.remove(&key);
             s.thread_changed(&key, has_paths);
             s.threads.remove(&key);
             s.read_up_to.remove(&key);
@@ -2154,13 +2220,26 @@ impl ChatStore {
         if from_id.is_empty() || to_id.is_empty() || from_id == to_id {
             return false;
         }
+        let from_key = thread_key(kind, from_id);
+        let to_key = thread_key(kind, to_id);
+        let can_migrate = self.inner.state.read().is_ok_and(|s| {
+            let Some(old_info) = s.threads.get(&from_key) else {
+                return false;
+            };
+            (old_info.name.is_empty() || old_info.name == old_info.id)
+                && s.has_only_history(kind, from_id)
+        });
+        if !can_migrate {
+            return false;
+        }
+        self.ensure_thread_loaded(&from_key);
+        self.ensure_thread_loaded(&to_key);
+
         let has_paths = self.inner.paths.is_some();
         let migrated = {
             let Ok(mut s) = self.inner.state.write() else {
                 return false;
             };
-            let from_key = thread_key(kind, from_id);
-            let to_key = thread_key(kind, to_id);
             let Some(old_info) = s.threads.get(&from_key) else {
                 return false;
             };
@@ -2178,7 +2257,7 @@ impl ChatStore {
                 target_list.iter().map(|m| m.id.clone()).collect();
 
             for m in old_list {
-                if s.index.get(&m.id).map(String::as_str) == Some(from_key.as_str()) {
+                if s.index.get(&m.id).map(|(k, _)| k.as_str()) == Some(from_key.as_str()) {
                     s.index.remove(&m.id);
                 }
                 if existing_ids.contains(&m.id) || s.index.contains_key(&m.id) {
@@ -2205,7 +2284,7 @@ impl ChatStore {
                     }
                 }
                 existing_ids.insert(moved.id.clone());
-                s.index.insert(moved.id.clone(), to_key.clone());
+                s.index.insert(moved.id.clone(), (to_key.clone(), moved.ts));
                 target_list.push(moved);
             }
 
@@ -2213,7 +2292,7 @@ impl ChatStore {
             if target_list.len() > s.message_cap {
                 let excess = target_list.len() - s.message_cap;
                 for dropped in target_list.drain(0..excess) {
-                    if s.index.get(&dropped.id).map(String::as_str) == Some(to_key.as_str()) {
+                    if s.index.get(&dropped.id).map(|(k, _)| k.as_str()) == Some(to_key.as_str()) {
                         s.index.remove(&dropped.id);
                     }
                 }
@@ -2243,7 +2322,10 @@ impl ChatStore {
             if merged_read > 0 {
                 s.read_up_to.insert(to_key.clone(), merged_read);
             }
+            s.refresh_thread_summary(&to_key, has_paths);
 
+            s.unloaded_threads.remove(&from_key);
+            s.thread_summaries.remove(&from_key);
             s.thread_changed(&from_key, has_paths);
             s.threads.remove(&from_key);
             s.read_up_to.remove(&from_key);
@@ -2271,6 +2353,8 @@ impl ChatStore {
 
     /// Adds a message; when `history` is true, read state is not modified.
     pub fn add_message_opts(&self, msg: StoredMessage, history: bool) -> bool {
+        let key = thread_key(msg.thread_kind, &msg.thread_id);
+        self.ensure_thread_loaded(&key);
         let has_paths = self.inner.paths.is_some();
         let (added, dirty) = {
             let Ok(mut s) = self.inner.state.write() else {
@@ -2279,7 +2363,6 @@ impl ChatStore {
             if s.index.contains_key(&msg.id) {
                 return false;
             }
-            let key = thread_key(msg.thread_kind, &msg.thread_id);
             if s.is_tombstoned(&key, &msg.id) {
                 return false;
             }
@@ -2312,7 +2395,7 @@ impl ChatStore {
                     dropped_ids.push(dropped.id);
                 }
             }
-            s.index.insert(msg_id.clone(), key.clone());
+            s.index.insert(msg_id.clone(), (key.clone(), msg_ts));
             for dropped_id in dropped_ids {
                 s.index.remove(&dropped_id);
             }
@@ -2323,6 +2406,9 @@ impl ChatStore {
                 any_dirty = true;
             }
             if evicted_self {
+                if evicted_others {
+                    s.refresh_thread_summary(&key, has_paths);
+                }
                 return false;
             }
 
@@ -2371,6 +2457,10 @@ impl ChatStore {
                 }
             }
 
+            if s.refresh_thread_summary(&key, has_paths) {
+                any_dirty = true;
+            }
+
             (true, any_dirty)
         };
 
@@ -2383,10 +2473,11 @@ impl ChatStore {
     /// After importing old messages into a chat: marks them read up to just before the first
     /// pre-existing unread message, so history never shows up as new unread messages.
     pub fn settle_history(&self, kind: ThreadKind, id: &str, imported_ids: &HashSet<String>) {
+        let key = thread_key(kind, id);
+        self.ensure_thread_loaded(&key);
         let has_paths = self.inner.paths.is_some();
         let mut changed = false;
         if let Ok(mut s) = self.inner.state.write() {
-            let key = thread_key(kind, id);
             let read_ts = s.read_up_to.get(&key).copied().unwrap_or(0);
             let up_to = if let Some(list) = s.messages.get(&key) {
                 let first_live_unread = list
@@ -2405,7 +2496,8 @@ impl ChatStore {
                 read_ts
             };
             if up_to > read_ts {
-                s.read_up_to.insert(key, up_to);
+                s.read_up_to.insert(key.clone(), up_to);
+                s.refresh_thread_summary(&key, has_paths);
                 s.meta_changed(has_paths);
                 changed = true;
             }
@@ -2429,15 +2521,90 @@ impl ChatStore {
                 best = Some((last.ts, last.id.as_str()));
             }
         }
+        for key in &s.unloaded_threads {
+            let Some(last) = s
+                .thread_summaries
+                .get(key)
+                .and_then(|sum| sum.last_message.as_ref())
+            else {
+                continue;
+            };
+            if last.thread_kind != kind {
+                continue;
+            }
+            if best.is_none_or(|(ts, _)| last.ts >= ts) {
+                best = Some((last.ts, last.id.as_str()));
+            }
+        }
         best.map(|(ts, id)| (ts, id.to_string()))
+    }
+
+    /// Whether a message with this id is stored in the given thread (hydrating only that thread).
+    pub fn has_message_in_thread(&self, kind: ThreadKind, id: &str, msg_id: &str) -> bool {
+        let key = thread_key(kind, id);
+        let need_load = match self.inner.state.read() {
+            Ok(s) => {
+                if let Some((idx_key, _)) = s.index.get(msg_id) {
+                    if idx_key == &key {
+                        return true;
+                    }
+                }
+                s.unloaded_threads.contains(&key)
+            }
+            Err(_) => return false,
+        };
+        if !need_load {
+            return false;
+        }
+        self.ensure_thread_loaded(&key);
+        self.inner
+            .state
+            .read()
+            .is_ok_and(|s| s.index.get(msg_id).is_some_and(|(k, _)| k == &key))
+    }
+
+    /// Looks up a stored message by id within a known thread (hydrating only that thread).
+    pub fn find_message_in_thread(
+        &self,
+        kind: ThreadKind,
+        id: &str,
+        msg_id: &str,
+    ) -> Option<StoredMessage> {
+        let key = thread_key(kind, id);
+        self.ensure_thread_loaded(&key);
+        let s = self.inner.state.read().ok()?;
+        let (idx_key, ts) = s.index.get(msg_id)?;
+        if idx_key != &key {
+            return None;
+        }
+        let list = s.messages.get(&key)?;
+        let pos = find_in_sorted(list, msg_id, *ts)?;
+        Some(list[pos].clone())
     }
 
     /// Whether a message with this id is stored.
     pub fn has_message(&self, msg_id: &str) -> bool {
-        self.inner
-            .state
-            .read()
-            .is_ok_and(|s| s.index.contains_key(msg_id))
+        let candidates = {
+            let Ok(s) = self.inner.state.read() else {
+                return false;
+            };
+            if s.index.contains_key(msg_id) {
+                return true;
+            }
+            if s.unloaded_threads.is_empty() || self.inner.paths.is_none() {
+                return false;
+            }
+            if s.unloaded_threads.iter().any(|k| {
+                s.thread_summaries
+                    .get(k)
+                    .and_then(|sum| sum.last_message.as_ref())
+                    .is_some_and(|m| m.id == msg_id)
+            }) {
+                return true;
+            }
+            Self::unloaded_keys_newest_first(&s)
+        };
+        self.scan_unloaded_for_message(msg_id, &candidates).is_some()
     }
 
     /// Whether the conversation's read marker already covers a message sent at `ts`.
@@ -2451,13 +2618,30 @@ impl ChatStore {
 
     /// Looks up a stored message by its message id (includes server-side `raw` fields).
     pub fn find_message(&self, msg_id: &str) -> Option<StoredMessage> {
-        let s = self.inner.state.read().ok()?;
-        let key = s.index.get(msg_id)?;
-        s.messages
-            .get(key)?
-            .iter()
-            .find(|m| m.id == msg_id)
-            .cloned()
+        let candidates = {
+            let s = self.inner.state.read().ok()?;
+            if let Some((key, ts)) = s.index.get(msg_id) {
+                let list = s.messages.get(key)?;
+                let pos = find_in_sorted(list, msg_id, *ts)?;
+                return Some(list[pos].clone());
+            }
+            if s.unloaded_threads.is_empty() || self.inner.paths.is_none() {
+                return None;
+            }
+            for k in &s.unloaded_threads {
+                if let Some(last) = s
+                    .thread_summaries
+                    .get(k)
+                    .and_then(|sum| sum.last_message.as_ref())
+                {
+                    if last.id == msg_id {
+                        return Some(last.clone());
+                    }
+                }
+            }
+            Self::unloaded_keys_newest_first(&s)
+        };
+        self.scan_unloaded_for_message(msg_id, &candidates)
     }
 
     /// Alias for [`Self::find_message`].
@@ -2472,7 +2656,15 @@ impl ChatStore {
             .state
             .read()
             .ok()
-            .and_then(|s| s.messages.get(&key).map(Vec::len))
+            .map(|s| {
+                if let Some(list) = s.messages.get(&key) {
+                    list.len()
+                } else if let Some(summary) = s.thread_summaries.get(&key) {
+                    summary.message_count
+                } else {
+                    0
+                }
+            })
             .unwrap_or(0)
     }
 
@@ -2486,10 +2678,11 @@ impl ChatStore {
         limit: Option<usize>,
     ) -> Vec<ChatMessage> {
         let cap = limit.unwrap_or(50).clamp(1, MAX_MESSAGES_PER_THREAD);
+        let key = thread_key(kind, id);
+        self.ensure_thread_loaded(&key);
         let Ok(s) = self.inner.state.read() else {
             return Vec::new();
         };
-        let key = thread_key(kind, id);
         let Some(list) = s.messages.get(&key) else {
             return Vec::new();
         };
@@ -2514,52 +2707,42 @@ impl ChatStore {
         }
         let needle_has_nul = needle.contains('\0');
         let cap = limit.unwrap_or(50).clamp(1, 100);
-        let Ok(s) = self.inner.state.read() else {
-            return Vec::new();
-        };
-        let own = s.own_id.as_deref();
 
         // Min-heap of the top `cap` newest matches: `(Reverse(ts), seq, thread, msg)`.
-        // A plain wrapper avoids requiring `Ord` on references.
-        struct HeapEntry<'a> {
+        struct HeapEntry {
             ts: i64,
             seq: usize,
-            thread: Option<&'a ThreadInfo>,
-            msg: &'a StoredMessage,
+            thread: Option<ThreadInfo>,
+            msg: StoredMessage,
         }
-        impl PartialEq for HeapEntry<'_> {
+        impl PartialEq for HeapEntry {
             fn eq(&self, other: &Self) -> bool {
                 self.ts == other.ts && self.seq == other.seq
             }
         }
-        impl Eq for HeapEntry<'_> {}
-        impl PartialOrd for HeapEntry<'_> {
+        impl Eq for HeapEntry {}
+        impl PartialOrd for HeapEntry {
             fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
                 Some(self.cmp(other))
             }
         }
-        impl Ord for HeapEntry<'_> {
+        impl Ord for HeapEntry {
             fn cmp(&self, other: &Self) -> std::cmp::Ordering {
                 // Min-heap by `ts` so `peek()` is the oldest match in the top-K.
                 Reverse((self.ts, self.seq)).cmp(&Reverse((other.ts, other.seq)))
             }
         }
 
-        let mut heap: BinaryHeap<HeapEntry<'_>> = BinaryHeap::with_capacity(cap + 1);
-        let mut seq = 0usize;
-
-        for (key, list) in &s.messages {
-            let thread = s.threads.get(key);
+        let scan_list = |list: &[StoredMessage],
+                         thread: Option<&ThreadInfo>,
+                         heap: &mut BinaryHeap<HeapEntry>,
+                         seq: &mut usize| {
             for m in list.iter().rev() {
+                if heap.len() == cap && heap.peek().is_some_and(|oldest| m.ts <= oldest.ts) {
+                    break;
+                }
                 if m.recalled {
                     continue;
-                }
-                if heap.len() == cap {
-                    if let Some(oldest) = heap.peek() {
-                        if m.ts < oldest.ts {
-                            continue;
-                        }
-                    }
                 }
                 let haystack = m.search_folded.get_or_init(|| build_search_folded(m));
                 let hit = if !needle_has_nul {
@@ -2568,28 +2751,111 @@ impl ChatStore {
                     haystack.split('\0').any(|part| part.contains(&needle))
                 };
                 if hit {
-                    seq += 1;
+                    *seq += 1;
                     if heap.len() < cap {
                         heap.push(HeapEntry {
                             ts: m.ts,
-                            seq,
-                            thread,
-                            msg: m,
+                            seq: *seq,
+                            thread: thread.cloned(),
+                            msg: m.clone(),
                         });
                     } else if let Some(mut oldest) = heap.peek_mut() {
                         if m.ts > oldest.ts {
                             *oldest = HeapEntry {
                                 ts: m.ts,
-                                seq,
-                                thread,
-                                msg: m,
+                                seq: *seq,
+                                thread: thread.cloned(),
+                                msg: m.clone(),
                             };
+                        }
+                    }
+                }
+            }
+        };
+
+        let mut heap: BinaryHeap<HeapEntry> = BinaryHeap::with_capacity(cap + 1);
+        let mut seq = 0usize;
+
+        let (own_id, unloaded_candidates): (Option<String>, Vec<(String, i64, Option<ThreadInfo>)>) = {
+            let Ok(s) = self.inner.state.read() else {
+                return Vec::new();
+            };
+
+            // Scan loaded threads newest-first so the early-exit floor rises quickly.
+            let mut loaded_keys: Vec<(&str, i64)> = s
+                .messages
+                .iter()
+                .filter_map(|(k, list)| Some((k.as_str(), list.last()?.ts)))
+                .collect();
+            loaded_keys.sort_by(|a, b| b.1.cmp(&a.1));
+
+            for (key, last_ts) in loaded_keys {
+                if heap.len() == cap && heap.peek().is_some_and(|oldest| last_ts <= oldest.ts) {
+                    break;
+                }
+                if let Some(list) = s.messages.get(key) {
+                    let thread = s.threads.get(key);
+                    scan_list(list, thread, &mut heap, &mut seq);
+                }
+            }
+
+            let mut unloaded = Vec::new();
+            if self.inner.paths.is_some() && !s.unloaded_threads.is_empty() {
+                for key in &s.unloaded_threads {
+                    let last_ts = match s.thread_summaries.get(key) {
+                        Some(sum) => match sum.last_message.as_ref() {
+                            Some(m) => m.ts,
+                            None if sum.message_count == 0 => continue,
+                            None => i64::MAX,
+                        },
+                        None => i64::MAX,
+                    };
+                    unloaded.push((key.clone(), last_ts, s.threads.get(key).cloned()));
+                }
+                unloaded.sort_by(|a, b| b.1.cmp(&a.1));
+            }
+            (s.own_id.clone(), unloaded)
+        };
+
+        if !unloaded_candidates.is_empty() {
+            if let Some(paths) = self.inner.paths.as_ref() {
+                if let Ok(_io_guard) = self.inner.io_lock.lock() {
+                    for (key, last_ts, thread_info) in unloaded_candidates {
+                        if heap.len() == cap
+                            && heap.peek().is_some_and(|oldest| last_ts <= oldest.ts)
+                        {
+                            break;
+                        }
+                        // Re-check state under io_lock in case the thread was concurrently loaded or deleted.
+                        let still_unloaded = match self.inner.state.read() {
+                            Ok(s) => {
+                                if s.unloaded_threads.contains(&key) {
+                                    true
+                                } else {
+                                    if let Some(list) = s.messages.get(&key) {
+                                        let t = s.threads.get(&key).or(thread_info.as_ref());
+                                        scan_list(list, t, &mut heap, &mut seq);
+                                    }
+                                    false
+                                }
+                            }
+                            Err(_) => false,
+                        };
+                        if !still_unloaded {
+                            continue;
+                        }
+                        let file = paths.thread_file(&key);
+                        if let Ok(text) = fs::read_to_string(&file) {
+                            if let Ok(tf) = serde_json::from_str::<ThreadFile>(&text) {
+                                scan_list(&tf.messages, thread_info.as_ref(), &mut heap, &mut seq);
+                            }
                         }
                     }
                 }
             }
         }
 
+        let own = own_id.as_deref();
         let mut top = heap.into_vec();
         top.sort_by(|a, b| b.ts.cmp(&a.ts));
         top.into_iter()
@@ -2598,11 +2864,16 @@ impl ChatStore {
                 thread_kind: e.msg.thread_kind,
                 thread_name: e
                     .thread
+                    .as_ref()
                     .filter(|t| !t.name.is_empty())
                     .map(|t| t.name.clone())
                     .unwrap_or_else(|| e.msg.thread_id.clone()),
-                thread_avatar: e.thread.map(|t| t.avatar.clone()).unwrap_or_default(),
-                message: to_public_message(e.msg, own),
+                thread_avatar: e
+                    .thread
+                    .as_ref()
+                    .map(|t| t.avatar.clone())
+                    .unwrap_or_default(),
+                message: to_public_message(&e.msg, own),
             })
             .collect()
     }
@@ -2640,27 +2911,26 @@ impl ChatStore {
         own: bool,
     ) -> Option<StoredMessage> {
         self.change_reactions(msg_id, |msg, pending| {
-            if let Some(id) = record_id {
-                if msg.reaction_ids.iter().any(|i| i == id) {
-                    return false;
-                }
-                msg.reaction_ids.push(id.to_string());
-                if msg.reaction_ids.len() > MAX_REACTION_IDS {
-                    msg.reaction_ids.remove(0);
-                }
-            }
-            if own && !code.is_empty() {
-                let key = (msg.id.clone(), code.to_string());
-                if let Some(n) = pending.get_mut(&key) {
-                    *n -= 1;
-                    if *n == 0 {
-                        pending.remove(&key);
-                    }
-                    return false;
-                }
-            }
-            add_reaction_tap(msg, uid, code);
-            true
+            apply_reaction_record_inner(msg, pending, uid, code, record_id, own)
+        })
+    }
+
+    /// Thread-scoped variant of [`Self::apply_reaction_record`]: hydrates only `(kind, thread_id)`
+    /// and never scans unrelated unloaded threads on miss.
+    pub fn apply_reaction_record_in_thread(
+        &self,
+        kind: ThreadKind,
+        thread_id: &str,
+        msg_id: &str,
+        uid: &str,
+        code: &str,
+        record_id: Option<&str>,
+        own: bool,
+    ) -> Option<StoredMessage> {
+        let key = thread_key(kind, thread_id);
+        self.ensure_thread_loaded(&key);
+        self.change_reactions_loaded(msg_id, |msg, pending| {
+            apply_reaction_record_inner(msg, pending, uid, code, record_id, own)
         })
     }
 
@@ -2671,22 +2941,32 @@ impl ChatStore {
         msg_id: &str,
         f: impl FnOnce(&mut StoredMessage, &mut HashMap<(String, String), u32>) -> bool,
     ) -> Option<StoredMessage> {
+        self.ensure_message_thread_loaded(msg_id);
+        self.change_reactions_loaded(msg_id, f)
+    }
+
+    fn change_reactions_loaded(
+        &self,
+        msg_id: &str,
+        f: impl FnOnce(&mut StoredMessage, &mut HashMap<(String, String), u32>) -> bool,
+    ) -> Option<StoredMessage> {
         let has_paths = self.inner.paths.is_some();
         let updated = {
             let mut s = self.inner.state.write().ok()?;
-            let key = s.index.get(msg_id)?.clone();
+            let (key, ts) = s.index.get(msg_id)?.clone();
             let mut pending = std::mem::take(&mut s.pending_own_reactions);
-            let result = s
-                .messages
-                .get_mut(&key)
-                .and_then(|v| v.iter_mut().find(|m| m.id == msg_id))
-                .map(|msg| {
-                    let visible = f(msg, &mut pending);
-                    (visible, msg.clone())
-                });
+            let result = s.messages.get_mut(&key).and_then(|v| {
+                let pos = find_in_sorted(v, msg_id, ts)?;
+                let is_last = pos + 1 == v.len();
+                let visible = f(&mut v[pos], &mut pending);
+                Some((visible, is_last, v[pos].clone()))
+            });
             s.pending_own_reactions = pending;
-            let (visible, cloned) = result?;
+            let (visible, is_last, cloned) = result?;
             s.mark_dirty(&key, has_paths);
+            if is_last {
+                s.refresh_thread_summary(&key, has_paths);
+            }
             visible.then_some(cloned)
         };
         self.schedule_save();
@@ -2701,33 +2981,61 @@ impl ChatStore {
     /// Like [`Self::apply_undo`]; with `keep_original`, a message that is not ours keeps its text
     /// and attachment in `recalled_text`/`recalled_attachment` so the app can still show it.
     pub fn apply_undo_keeping(&self, msg_id: &str, keep_original: bool) -> Option<StoredMessage> {
+        self.ensure_message_thread_loaded(msg_id);
+        self.apply_undo_keeping_loaded(msg_id, keep_original)
+    }
+
+    /// Thread-scoped variant of [`Self::apply_undo_keeping`]: hydrates only `(kind, thread_id)`
+    /// and never scans unrelated unloaded threads on miss.
+    pub fn apply_undo_keeping_in_thread(
+        &self,
+        kind: ThreadKind,
+        thread_id: &str,
+        msg_id: &str,
+        keep_original: bool,
+    ) -> Option<StoredMessage> {
+        let key = thread_key(kind, thread_id);
+        self.ensure_thread_loaded(&key);
+        self.apply_undo_keeping_loaded(msg_id, keep_original)
+    }
+
+    fn apply_undo_keeping_loaded(
+        &self,
+        msg_id: &str,
+        keep_original: bool,
+    ) -> Option<StoredMessage> {
         let has_paths = self.inner.paths.is_some();
         let updated = {
             let mut s = self.inner.state.write().ok()?;
-            let key = s.index.get(msg_id)?.clone();
-            let msg = s
-                .messages
-                .get_mut(&key)?
-                .iter_mut()
-                .find(|m| m.id == msg_id)?;
-            // Only the first recall keeps anything; a repeated one must not overwrite it with the placeholder.
-            if keep_original && !msg.is_self && !msg.recalled {
-                msg.recalled_text = Some(std::mem::take(&mut msg.text)).filter(|t| !t.is_empty());
-                msg.recalled_attachment = msg.attachment.take();
-            }
-            msg.recalled = true;
-            msg.text = "Message recalled".to_string();
-            msg.attachment = None;
-            msg.quote = None;
-            msg.mentions.clear();
-            msg.reactions = None;
-            if let Some(raw) = msg.raw.as_deref_mut() {
-                raw.content = None;
-                raw.property_ext = None;
-            }
-            msg.search_folded.clear();
-            let cloned = msg.clone();
+            let (key, ts) = s.index.get(msg_id)?.clone();
+            let (is_last, cloned) = {
+                let list = s.messages.get_mut(&key)?;
+                let pos = find_in_sorted(list, msg_id, ts)?;
+                let is_last = pos + 1 == list.len();
+                let msg = &mut list[pos];
+                // Only the first recall keeps anything; a repeated one must not overwrite it with the placeholder.
+                if keep_original && !msg.is_self && !msg.recalled {
+                    msg.recalled_text =
+                        Some(std::mem::take(&mut msg.text)).filter(|t| !t.is_empty());
+                    msg.recalled_attachment = msg.attachment.take();
+                }
+                msg.recalled = true;
+                msg.text = "Message recalled".to_string();
+                msg.attachment = None;
+                msg.quote = None;
+                msg.mentions.clear();
+                msg.reactions = None;
+                if let Some(raw) = msg.raw.as_deref_mut() {
+                    raw.content = None;
+                    raw.property_ext = None;
+                }
+                msg.search_folded.clear();
+                (is_last, msg.clone())
+            };
             s.mark_dirty(&key, has_paths);
+            if is_last {
+                s.refresh_thread_summary(&key, has_paths);
+            }
             cloned
         };
         self.schedule_save();
@@ -2742,17 +3050,32 @@ impl ChatStore {
         thread_id: &str,
         msg_id: &str,
     ) -> Option<StoredMessage> {
+        let key = thread_key(kind, thread_id);
+        self.ensure_thread_loaded(&key);
         let has_paths = self.inner.paths.is_some();
         let removed = {
             let mut s = self.inner.state.write().ok()?;
-            let key = thread_key(kind, thread_id);
             s.add_tombstone(&key, msg_id, has_paths);
+            let ts_hint = s
+                .index
+                .get(msg_id)
+                .and_then(|(k, ts)| (k == &key).then_some(*ts));
+            let mut emptied = false;
             let removed = s.messages.get_mut(&key).and_then(|list| {
-                let pos = list.iter().position(|m| m.id == msg_id)?;
-                Some(list.remove(pos))
+                let pos = match ts_hint {
+                    Some(ts) => find_in_sorted(list, msg_id, ts)?,
+                    None => list.iter().position(|m| m.id == msg_id)?,
+                };
+                let item = list.remove(pos);
+                emptied = list.is_empty();
+                Some(item)
             });
+            if emptied {
+                s.messages.remove(&key);
+            }
             if removed.is_some() {
                 s.index.remove(msg_id);
+                s.refresh_thread_summary(&key, has_paths);
                 s.thread_changed(&key, has_paths);
             }
             removed
@@ -2771,11 +3094,13 @@ impl ChatStore {
         if cli_ids.is_empty() {
             return Vec::new();
         }
+        let key = thread_key(kind, thread_id);
+        self.ensure_thread_loaded(&key);
         let Ok(s) = self.inner.state.read() else {
             return Vec::new();
         };
         s.messages
-            .get(&thread_key(kind, thread_id))
+            .get(&key)
             .map(|list| {
                 list.iter()
                     .filter(|m| cli_ids.iter().any(|c| *c == m.cli_msg_id))
@@ -2785,10 +3110,7 @@ impl ChatStore {
             .unwrap_or_default()
     }
 
-    /// One-time cleanup of "[Unsupported message]" self records an earlier build stored for a
-    /// delete-for-me sync echo. Only the stored `msg_type` survives (the raw content is slimmed),
-    /// so this matches self, unsupported-label, delete-shaped msgType records. Returns the count.
-    pub fn purge_delete_sync_records(&self) -> usize {
+    fn purge_loaded_delete_sync_records(&self) -> usize {
         let has_paths = self.inner.paths.is_some();
         let purged = {
             let Ok(mut s) = self.inner.state.write() else {
@@ -2798,24 +3120,26 @@ impl ChatStore {
             let mut n = 0;
             for key in keys {
                 let mut gone: Vec<String> = Vec::new();
+                let mut emptied = false;
                 if let Some(list) = s.messages.get_mut(&key) {
                     list.retain(|m| {
-                        let hit = m.is_self
-                            && !m.recalled
-                            && m.attachment.is_none()
-                            && DELETE_SYNC_MSG_TYPES.contains(&m.msg_type.as_str())
-                            && m.text.starts_with("[Unsupported message]");
+                        let hit = is_stale_delete_sync_record(m);
                         if hit {
                             gone.push(m.id.clone());
                         }
                         !hit
                     });
+                    emptied = list.is_empty();
                 }
                 if !gone.is_empty() {
+                    if emptied {
+                        s.messages.remove(&key);
+                    }
                     for id in &gone {
                         s.index.remove(id);
                         s.add_tombstone(&key, id, has_paths);
                     }
+                    s.refresh_thread_summary(&key, has_paths);
                     s.thread_changed(&key, has_paths);
                     n += gone.len();
                 }
@@ -2826,6 +3150,81 @@ impl ChatStore {
             self.schedule_save();
         }
         purged
+    }
+
+    /// One-time cleanup of "[Unsupported message]" self records an earlier build stored for a
+    /// delete-for-me sync echo. Only the stored `msg_type` survives (the raw content is slimmed),
+    /// so this matches self, unsupported-label, delete-shaped msgType records. Returns the count.
+    pub fn purge_delete_sync_records(&self) -> usize {
+        let mut total = self.purge_loaded_delete_sync_records();
+        let Some(paths) = self.inner.paths.as_ref() else {
+            return total;
+        };
+        let unloaded_keys: Vec<String> = match self.inner.state.read() {
+            Ok(s) => s.unloaded_threads.iter().cloned().collect(),
+            Err(_) => return total,
+        };
+        if unloaded_keys.is_empty() {
+            return total;
+        }
+        let mut purged_unloaded = 0usize;
+        if let Ok(_io_guard) = self.inner.io_lock.lock() {
+            for key in unloaded_keys {
+                let still_unloaded = self
+                    .inner
+                    .state
+                    .read()
+                    .is_ok_and(|s| s.unloaded_threads.contains(&key));
+                if !still_unloaded {
+                    continue;
+                }
+                let file = paths.thread_file(&key);
+                let Ok(text) = fs::read_to_string(&file) else {
+                    continue;
+                };
+                let Ok(mut tf) = serde_json::from_str::<ThreadFile>(&text) else {
+                    continue;
+                };
+                if !tf.messages.iter().any(is_stale_delete_sync_record) {
+                    continue;
+                }
+                let mut gone = Vec::new();
+                tf.messages.retain(|m| {
+                    if is_stale_delete_sync_record(m) {
+                        gone.push(m.id.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                for m in &mut tf.messages {
+                    slim_loaded_raw(m);
+                }
+                if let Ok(mut s) = self.inner.state.write() {
+                    if s.unloaded_threads.remove(&key) {
+                        for m in &tf.messages {
+                            s.index.insert(m.id.clone(), (key.clone(), m.ts));
+                        }
+                        if !tf.messages.is_empty() {
+                            s.messages.insert(key.clone(), tf.messages);
+                        } else {
+                            s.messages.remove(&key);
+                        }
+                        for id in &gone {
+                            s.add_tombstone(&key, id, true);
+                        }
+                        s.refresh_thread_summary(&key, true);
+                        s.thread_changed(&key, true);
+                        purged_unloaded += gone.len();
+                    }
+                }
+            }
+        }
+        if purged_unloaded > 0 {
+            self.schedule_save();
+            total += purged_unloaded;
+        }
+        total
     }
 
     /// Whether `msg_id` was deleted for me in this thread.
@@ -2839,14 +3238,22 @@ impl ChatStore {
 
     /// Deletes a single message from the store and its dedupe index.
     pub fn delete_message(&self, msg_id: &str) -> Option<StoredMessage> {
+        self.ensure_message_thread_loaded(msg_id);
         let has_paths = self.inner.paths.is_some();
         let removed = {
             let mut s = self.inner.state.write().ok()?;
-            let key = s.index.get(msg_id)?.clone();
-            let list = s.messages.get_mut(&key)?;
-            let pos = list.iter().position(|m| m.id == msg_id)?;
-            let removed = list.remove(pos);
+            let (key, ts) = s.index.get(msg_id)?.clone();
+            let (removed, emptied) = {
+                let list = s.messages.get_mut(&key)?;
+                let pos = find_in_sorted(list, msg_id, ts)?;
+                let item = list.remove(pos);
+                (item, list.is_empty())
+            };
+            if emptied {
+                s.messages.remove(&key);
+            }
             s.index.remove(msg_id);
+            s.refresh_thread_summary(&key, has_paths);
             s.thread_changed(&key, has_paths);
             removed
         };
@@ -2867,16 +3274,25 @@ impl ChatStore {
         if delivered_to.is_empty() && seen_by.is_empty() {
             return Vec::new();
         }
+        let key = thread_key(kind, thread_id);
+        self.ensure_thread_loaded(&key);
         let has_paths = self.inner.paths.is_some();
         let changed = {
             let Ok(mut s) = self.inner.state.write() else {
                 return Vec::new();
             };
-            let key = thread_key(kind, thread_id);
+            let ts_hint = s
+                .index
+                .get(msg_id)
+                .and_then(|(k, ts)| (k == &key).then_some(*ts));
             let Some(list) = s.messages.get_mut(&key) else {
                 return Vec::new();
             };
-            let Some(target_pos) = list.iter().rposition(|m| m.id == msg_id) else {
+            let target_pos = match ts_hint {
+                Some(ts) => find_in_sorted(list, msg_id, ts),
+                None => list.iter().rposition(|m| m.id == msg_id),
+            };
+            let Some(target_pos) = target_pos else {
                 return Vec::new();
             };
             let target_ts = list[target_pos].ts;
@@ -2899,6 +3315,7 @@ impl ChatStore {
             }
             if !out.is_empty() {
                 s.mark_dirty(&key, has_paths);
+                s.refresh_thread_summary(&key, has_paths);
             }
             out
         };
@@ -2932,10 +3349,11 @@ impl ChatStore {
 
     /// Incoming messages after the read marker (the ones a "seen" receipt should cover).
     pub fn unread_messages(&self, kind: ThreadKind, id: &str) -> Vec<StoredMessage> {
+        let key = thread_key(kind, id);
+        self.ensure_thread_loaded(&key);
         let Ok(s) = self.inner.state.read() else {
             return Vec::new();
         };
-        let key = thread_key(kind, id);
         let read_ts = s.read_up_to.get(&key).copied().unwrap_or(0);
         s.messages
             .get(&key)
@@ -3051,6 +3469,8 @@ impl ChatStore {
                     s.index.remove(&m.id);
                 }
             }
+            s.unloaded_threads.remove(&key);
+            s.thread_summaries.remove(&key);
             s.thread_changed(&key, has_paths);
             s.marked_unread.remove(&key);
             s.meta_changed(has_paths);
@@ -3068,6 +3488,8 @@ impl ChatStore {
                     s.index.remove(&m.id);
                 }
             }
+            s.unloaded_threads.remove(&key);
+            s.thread_summaries.remove(&key);
             s.thread_changed(&key, has_paths);
             s.threads.remove(&key);
             s.read_up_to.remove(&key);
@@ -3114,7 +3536,15 @@ impl ChatStore {
     pub fn last_message(&self, kind: ThreadKind, id: &str) -> Option<StoredMessage> {
         let s = self.inner.state.read().ok()?;
         let key = thread_key(kind, id);
-        s.messages.get(&key)?.last().cloned()
+        s.messages
+            .get(&key)
+            .and_then(|list| list.last())
+            .or_else(|| {
+                s.thread_summaries
+                    .get(&key)
+                    .and_then(|sum| sum.last_message.as_ref())
+            })
+            .cloned()
     }
 
     /// Lists all conversations sorted by: pinned first, then newest `lastMessage.ts` desc, then name asc.
@@ -3136,6 +3566,11 @@ impl ChatStore {
                     .messages
                     .get(key)
                     .and_then(|list| list.last())
+                    .or_else(|| {
+                        s.thread_summaries
+                            .get(key)
+                            .and_then(|sum| sum.last_message.as_ref())
+                    })
                     .map(|m| to_public_message(m, own));
                 let marked = if s.marked_unread.contains(key) { 1 } else { 0 };
                 let pinned = s.pinned.contains(key);
@@ -3188,6 +3623,8 @@ impl ChatStore {
         if let Ok(mut s) = self.inner.state.write() {
             s.threads.clear();
             s.messages.clear();
+            s.thread_summaries.clear();
+            s.unloaded_threads.clear();
             s.read_up_to.clear();
             s.pinned.clear();
             s.muted_until.clear();
@@ -3207,7 +3644,244 @@ impl ChatStore {
         let _ = self.save_sync();
     }
 
-    // ---- Disk persistence internals ----
+    // ---- Lazy thread hydration & disk persistence internals ----
+
+    /// Returns unloaded thread keys sorted by cached `last_message.ts` descending.
+    fn unloaded_keys_newest_first(s: &StoreState) -> Vec<(String, i64)> {
+        let mut keys: Vec<(String, i64)> = s
+            .unloaded_threads
+            .iter()
+            .map(|k| {
+                let ts = s
+                    .thread_summaries
+                    .get(k)
+                    .and_then(|sum| sum.last_message.as_ref())
+                    .map_or(i64::MIN, |m| m.ts);
+                (k.clone(), ts)
+            })
+            .collect();
+        keys.sort_by(|a, b| b.1.cmp(&a.1));
+        keys
+    }
+
+    /// Ensures a single thread's messages are loaded from disk into `s.messages` and `s.index`.
+    /// Strict lock ordering: always acquires `io_lock` before `state`, never holding `state` across disk I/O.
+    fn ensure_thread_loaded(&self, key: &str) {
+        let Some(paths) = self.inner.paths.as_ref() else {
+            return;
+        };
+        let is_unloaded = self
+            .inner
+            .state
+            .read()
+            .is_ok_and(|s| s.unloaded_threads.contains(key));
+        if !is_unloaded {
+            return;
+        }
+
+        let Ok(_io_guard) = self.inner.io_lock.lock() else {
+            return;
+        };
+        let still_unloaded = self
+            .inner
+            .state
+            .read()
+            .is_ok_and(|s| s.unloaded_threads.contains(key));
+        if !still_unloaded {
+            return;
+        }
+
+        let file = paths.thread_file(key);
+        let parsed = fs::read_to_string(&file)
+            .map_err(|e| e.to_string())
+            .and_then(|text| serde_json::from_str::<ThreadFile>(&text).map_err(|e| e.to_string()));
+
+        let mut schedule = false;
+        match parsed {
+            Ok(mut tf) => {
+                for m in &mut tf.messages {
+                    slim_loaded_raw(m);
+                }
+                let mut purged_ids = Vec::new();
+                tf.messages.retain(|m| {
+                    if is_stale_delete_sync_record(m) {
+                        purged_ids.push(m.id.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if let Ok(mut s) = self.inner.state.write() {
+                    if s.unloaded_threads.remove(key) {
+                        for m in &tf.messages {
+                            s.index.insert(m.id.clone(), (key.to_string(), m.ts));
+                        }
+                        if !tf.messages.is_empty() {
+                            s.messages.insert(key.to_string(), tf.messages);
+                        } else {
+                            s.messages.remove(key);
+                        }
+                        if !purged_ids.is_empty() {
+                            for id in &purged_ids {
+                                s.add_tombstone(key, id, true);
+                            }
+                            s.thread_changed(key, true);
+                            schedule = true;
+                        }
+                        if s.refresh_thread_summary(key, true) {
+                            schedule = true;
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                backup_corrupt(&file, &err);
+                if let Ok(mut s) = self.inner.state.write() {
+                    if s.unloaded_threads.remove(key) && s.thread_summaries.remove(key).is_some() {
+                        s.meta_changed(true);
+                        schedule = true;
+                    }
+                }
+            }
+        }
+        drop(_io_guard);
+        if schedule {
+            self.schedule_save();
+        }
+    }
+
+    /// Scans unloaded thread files newest-first under `io_lock` without retaining any of them in `s.messages`.
+    fn scan_unloaded_for_message(
+        &self,
+        msg_id: &str,
+        candidates: &[(String, i64)],
+    ) -> Option<StoredMessage> {
+        let paths = self.inner.paths.as_ref()?;
+        let _io_guard = self.inner.io_lock.lock().ok()?;
+        for (key, _) in candidates {
+            // Re-check index/unloaded under io_lock (matches strict io_lock -> state ordering).
+            {
+                let s = self.inner.state.read().ok()?;
+                if let Some((idx_key, ts)) = s.index.get(msg_id) {
+                    let list = s.messages.get(idx_key)?;
+                    let pos = find_in_sorted(list, msg_id, *ts)?;
+                    return Some(list[pos].clone());
+                }
+                if !s.unloaded_threads.contains(key) {
+                    continue;
+                }
+            }
+            let file = paths.thread_file(key);
+            let Ok(text) = fs::read_to_string(&file) else {
+                continue;
+            };
+            let Ok(tf) = serde_json::from_str::<ThreadFile>(&text) else {
+                continue;
+            };
+            if let Some(mut m) = tf.messages.into_iter().find(|m| m.id == msg_id) {
+                slim_loaded_raw(&mut m);
+                return Some(m);
+            }
+        }
+        None
+    }
+
+    /// Locates which unloaded thread contains `msg_id` (newest-first) and hydrates ONLY that thread.
+    fn ensure_message_thread_loaded(&self, msg_id: &str) {
+        let Some(paths) = self.inner.paths.as_ref() else {
+            return;
+        };
+        let (summary_hit_key, candidates) = {
+            let Ok(s) = self.inner.state.read() else {
+                return;
+            };
+            if s.index.contains_key(msg_id) || s.unloaded_threads.is_empty() {
+                return;
+            }
+            let direct = s.unloaded_threads.iter().find_map(|k| {
+                s.thread_summaries
+                    .get(k)
+                    .and_then(|sum| sum.last_message.as_ref())
+                    .filter(|m| m.id == msg_id)
+                    .map(|_| k.clone())
+            });
+            if let Some(k) = direct {
+                (Some(k), Vec::new())
+            } else {
+                (None, Self::unloaded_keys_newest_first(&s))
+            }
+        };
+        if let Some(key) = summary_hit_key {
+            self.ensure_thread_loaded(&key);
+            return;
+        }
+
+        let mut schedule = false;
+        if let Ok(_io_guard) = self.inner.io_lock.lock() {
+            for (key, _) in candidates {
+                let still_unloaded = match self.inner.state.read() {
+                    Ok(s) => {
+                        if s.index.contains_key(msg_id) {
+                            return;
+                        }
+                        s.unloaded_threads.contains(&key)
+                    }
+                    Err(_) => return,
+                };
+                if !still_unloaded {
+                    continue;
+                }
+                let file = paths.thread_file(&key);
+                let Ok(text) = fs::read_to_string(&file) else {
+                    continue;
+                };
+                let Ok(mut tf) = serde_json::from_str::<ThreadFile>(&text) else {
+                    continue;
+                };
+                if !tf.messages.iter().any(|m| m.id == msg_id) {
+                    continue;
+                }
+                for m in &mut tf.messages {
+                    slim_loaded_raw(m);
+                }
+                let mut purged_ids = Vec::new();
+                tf.messages.retain(|m| {
+                    if is_stale_delete_sync_record(m) {
+                        purged_ids.push(m.id.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if let Ok(mut s) = self.inner.state.write() {
+                    if s.unloaded_threads.remove(&key) {
+                        for m in &tf.messages {
+                            s.index.insert(m.id.clone(), (key.clone(), m.ts));
+                        }
+                        if !tf.messages.is_empty() {
+                            s.messages.insert(key.clone(), tf.messages);
+                        } else {
+                            s.messages.remove(&key);
+                        }
+                        if !purged_ids.is_empty() {
+                            for id in &purged_ids {
+                                s.add_tombstone(&key, id, true);
+                            }
+                            s.thread_changed(&key, true);
+                            schedule = true;
+                        }
+                        if s.refresh_thread_summary(&key, true) {
+                            schedule = true;
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        if schedule {
+            self.schedule_save();
+        }
+    }
 
     fn load(&self) {
         let Some(paths) = self.inner.paths.as_ref() else {
@@ -3251,8 +3925,11 @@ impl ChatStore {
             }
         }
 
+        let verify_migrated = paths.migrated_legacy_file().exists();
         let mut all_read = meta_loaded;
         let mut need_schedule = false;
+        let mut max_len_seen = 0usize;
+        let mut disk_keys: HashSet<String> = HashSet::new();
 
         for name in list_dir_names(&paths.threads) {
             if !is_hex_thread_file(&name) {
@@ -3269,6 +3946,22 @@ impl ChatStore {
             if file.file_name().and_then(|f| f.to_str()) != Some(name.as_str()) {
                 continue;
             }
+            disk_keys.insert(key.clone());
+
+            // Fast lazy path: metadata is valid, no legacy migration backup pending verification,
+            // and this thread already has cached summary metadata — skip parsing `<hex>.json`.
+            let can_skip = meta_loaded
+                && !verify_migrated
+                && self.inner.state.read().is_ok_and(|s| {
+                    s.threads.contains_key(&key) && s.thread_summaries.contains_key(&key)
+                });
+            if can_skip {
+                if let Ok(mut s) = self.inner.state.write() {
+                    s.unloaded_threads.insert(key);
+                }
+                continue;
+            }
+
             match fs::read_to_string(&file)
                 .map_err(|e| e.to_string())
                 .and_then(|text| {
@@ -3278,16 +3971,77 @@ impl ChatStore {
                     for m in &mut tf.messages {
                         slim_loaded_raw(m);
                     }
-                    if let Ok(mut s) = self.inner.state.write() {
-                        for m in &tf.messages {
-                            s.index.insert(m.id.clone(), key.clone());
+                    max_len_seen = max_len_seen.max(tf.messages.len());
+                    let mut purged_ids = Vec::new();
+                    tf.messages.retain(|m| {
+                        if is_stale_delete_sync_record(m) {
+                            purged_ids.push(m.id.clone());
+                            false
+                        } else {
+                            true
                         }
-                        s.messages.insert(key, tf.messages);
+                    });
+                    if let Ok(mut s) = self.inner.state.write() {
+                        // Recover threads whose messages exist on disk without a matching meta.json entry.
+                        if !s.threads.contains_key(&key) {
+                            if let Some(last) = tf.messages.last() {
+                                s.threads.insert(
+                                    key.clone(),
+                                    ThreadInfo {
+                                        id: last.thread_id.clone(),
+                                        kind: last.thread_kind,
+                                        name: last.thread_id.clone(),
+                                        avatar: String::new(),
+                                    },
+                                );
+                                if !meta_loaded {
+                                    s.read_up_to.insert(key.clone(), last.ts);
+                                }
+                                s.meta_changed(true);
+                                need_schedule = true;
+                            }
+                        }
+
+                        let read_ts = s.read_up_to.get(&key).copied().unwrap_or(0);
+                        if !tf.messages.is_empty() {
+                            let summary = build_thread_summary(&tf.messages, read_ts);
+                            if s.thread_summaries.get(&key) != Some(&summary) {
+                                s.thread_summaries.insert(key.clone(), summary);
+                                s.meta_changed(true);
+                                need_schedule = true;
+                            }
+                        } else if s.thread_summaries.remove(&key).is_some() {
+                            s.meta_changed(true);
+                            need_schedule = true;
+                        }
+
+                        if !purged_ids.is_empty() {
+                            for id in &purged_ids {
+                                s.add_tombstone(&key, id, true);
+                            }
+                            if !tf.messages.is_empty() {
+                                for m in &tf.messages {
+                                    s.index.insert(m.id.clone(), (key.clone(), m.ts));
+                                }
+                                s.messages.insert(key.clone(), tf.messages);
+                            }
+                            s.thread_changed(&key, true);
+                            need_schedule = true;
+                        } else if !tf.messages.is_empty() {
+                            // Drop messages immediately after summarizing to keep first-boot RAM flat.
+                            s.unloaded_threads.insert(key);
+                        }
                     }
                 }
                 Err(err) => {
                     all_read = false;
                     backup_corrupt(&file, &err);
+                    if let Ok(mut s) = self.inner.state.write() {
+                        if s.thread_summaries.remove(&key).is_some() {
+                            s.meta_changed(true);
+                            need_schedule = true;
+                        }
+                    }
                 }
             }
         }
@@ -3298,38 +4052,17 @@ impl ChatStore {
         }
 
         if let Ok(mut s) = self.inner.state.write() {
-            if !meta_loaded {
-                let max_len = s.messages.values().map(Vec::len).max().unwrap_or(0);
-                if max_len > s.message_cap {
-                    s.message_cap = max_len.max(HISTORY_MESSAGES_PER_THREAD);
-                }
+            if !meta_loaded && max_len_seen > s.message_cap {
+                s.message_cap = max_len_seen.max(HISTORY_MESSAGES_PER_THREAD);
+                s.meta_changed(true);
+                need_schedule = true;
             }
-            // Recover threads whose messages exist on disk without a matching meta.json entry.
-            let orphan_keys: Vec<(String, ThreadInfo, i64)> = s
-                .messages
-                .iter()
-                .filter_map(|(key, list)| {
-                    if s.threads.contains_key(key) {
-                        return None;
-                    }
-                    let last = list.last()?;
-                    Some((
-                        key.clone(),
-                        ThreadInfo {
-                            id: last.thread_id.clone(),
-                            kind: last.thread_kind,
-                            name: last.thread_id.clone(),
-                            avatar: String::new(),
-                        },
-                        last.ts,
-                    ))
-                })
-                .collect();
-            for (key, info, last_ts) in orphan_keys {
-                s.threads.insert(key.clone(), info);
-                if !meta_loaded {
-                    s.read_up_to.insert(key, last_ts);
-                }
+            // Drop any stale cached summary whose thread file is no longer present on disk.
+            let prev_len = s.thread_summaries.len();
+            let loaded_keys: HashSet<String> = s.messages.keys().cloned().collect();
+            s.thread_summaries
+                .retain(|k, _| disk_keys.contains(k) || loaded_keys.contains(k));
+            if s.thread_summaries.len() != prev_len {
                 s.meta_changed(true);
                 need_schedule = true;
             }
@@ -3374,17 +4107,22 @@ impl ChatStore {
                 message_cap: snapshot.message_cap,
                 official_accounts: Vec::new(),
                 deleted_ids: HashMap::new(),
+                thread_summaries: HashMap::new(),
             });
             s.messages = snapshot.messages;
             s.index.clear();
-            for (key, list) in &s.messages {
-                for m in list {
-                    s.index.insert(m.id.clone(), key.clone());
+            let keys: Vec<String> = s.messages.keys().cloned().collect();
+            for key in &keys {
+                if let Some(list) = s.messages.get(key) {
+                    for m in list {
+                        s.index.insert(m.id.clone(), (key.clone(), m.ts));
+                    }
                 }
+                s.refresh_thread_summary(key, true);
             }
-            let keys: HashSet<String> = s.messages.keys().cloned().collect();
-            s.pending_migration = Some(keys.clone());
-            s.dirty_threads.extend(keys);
+            let key_set: HashSet<String> = keys.into_iter().collect();
+            s.pending_migration = Some(key_set.clone());
+            s.dirty_threads.extend(key_set);
             s.meta_dirty = true;
         }
 
@@ -3501,7 +4239,13 @@ impl ChatStore {
         let mut failed_threads = Vec::new();
         for key in dirty_keys {
             let json_opt = match self.inner.state.read() {
-                Ok(s) => s.thread_json(&key),
+                Ok(s) => {
+                    if s.unloaded_threads.contains(&key) {
+                        // Safety guard: never delete or overwrite an untouched unloaded thread file.
+                        continue;
+                    }
+                    s.thread_json(&key)
+                }
                 Err(_) => return false,
             };
             let file = paths.thread_file(&key);
@@ -3607,6 +4351,73 @@ impl ChatStore {
         }
         write_res
     }
+}
+
+fn find_in_sorted(list: &[StoredMessage], msg_id: &str, ts: i64) -> Option<usize> {
+    let start = list.partition_point(|m| m.ts < ts);
+    for (offset, m) in list[start..].iter().enumerate() {
+        if m.ts != ts {
+            break;
+        }
+        if m.id == msg_id {
+            return Some(start + offset);
+        }
+    }
+    list.iter().position(|m| m.id == msg_id)
+}
+
+fn is_stale_delete_sync_record(m: &StoredMessage) -> bool {
+    m.is_self
+        && !m.recalled
+        && m.attachment.is_none()
+        && DELETE_SYNC_MSG_TYPES.contains(&m.msg_type.as_str())
+        && m.text.starts_with("[Unsupported message]")
+}
+
+fn build_thread_summary(list: &[StoredMessage], read_up_to: i64) -> ThreadCacheSummary {
+    let start = list.partition_point(|m| m.ts <= read_up_to);
+    let unread_timestamps: Vec<i64> = list[start..]
+        .iter()
+        .filter(|m| !m.is_self)
+        .map(|m| m.ts)
+        .collect();
+    ThreadCacheSummary {
+        last_message: list.last().cloned(),
+        message_count: list.len(),
+        has_only_history: list.iter().all(|m| m.raw.is_none()),
+        unread_timestamps,
+    }
+}
+
+fn apply_reaction_record_inner(
+    msg: &mut StoredMessage,
+    pending: &mut HashMap<(String, String), u32>,
+    uid: &str,
+    code: &str,
+    record_id: Option<&str>,
+    own: bool,
+) -> bool {
+    if let Some(id) = record_id {
+        if msg.reaction_ids.iter().any(|i| i == id) {
+            return false;
+        }
+        msg.reaction_ids.push(id.to_string());
+        if msg.reaction_ids.len() > MAX_REACTION_IDS {
+            msg.reaction_ids.remove(0);
+        }
+    }
+    if own && !code.is_empty() {
+        let key = (msg.id.clone(), code.to_string());
+        if let Some(n) = pending.get_mut(&key) {
+            *n -= 1;
+            if *n == 0 {
+                pending.remove(&key);
+            }
+            return false;
+        }
+    }
+    add_reaction_tap(msg, uid, code);
+    true
 }
 
 fn build_search_folded(m: &StoredMessage) -> String {
@@ -4939,6 +5750,401 @@ mod tests {
         assert_eq!(lraw.at, 2);
         assert_eq!(lraw.cmd, 501);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lazy_reload_serves_metadata_without_loading_thread_files() {
+        let dir = temp_dir("zalo-store-lazy-meta");
+        {
+            let store = ChatStore::open(&dir);
+            store.set_own_id(Some("me".into()));
+            store.upsert_thread(ThreadInfo {
+                id: "a".into(),
+                kind: ThreadKind::User,
+                name: "Alice".into(),
+                avatar: String::new(),
+            });
+            store.upsert_thread(ThreadInfo {
+                id: "b".into(),
+                kind: ThreadKind::User,
+                name: "Bob".into(),
+                avatar: String::new(),
+            });
+            store.upsert_thread(ThreadInfo {
+                id: "g1".into(),
+                kind: ThreadKind::Group,
+                name: "Team".into(),
+                avatar: String::new(),
+            });
+            // Thread a: 3 incoming messages + 1 self; mark read up to 1000 so 2 remain unread.
+            store.add_message(make_msg("a1", 1000, "a", "one", false));
+            store.add_message(make_msg("a2", 2000, "a", "two", false));
+            store.add_message(make_msg("a3", 3000, "a", "three", false));
+            store.mark_read(ThreadKind::User, "a", Some(1000));
+
+            // Thread b: history-only (raw: None)
+            let mut h = make_msg("b1", 2500, "b", "imported", false);
+            h.raw = None;
+            store.add_history_message(h);
+
+            // Group g1: newer message
+            let mut g_msg = make_msg("g1m", 4000, "g1", "group hi", false);
+            g_msg.thread_kind = ThreadKind::Group;
+            store.add_message(g_msg);
+            store.flush();
+        }
+
+        // Reopen: all threads must remain in `unloaded_threads` and NOT in `s.messages`.
+        let store = ChatStore::open(&dir);
+        store.set_own_id(Some("me".into()));
+        {
+            let s = store.inner.state.read().unwrap();
+            assert!(s.messages.is_empty(), "startup must not load thread files");
+            assert_eq!(s.unloaded_threads.len(), 3);
+            assert!(s.unloaded_threads.contains("user:a"));
+            assert!(s.unloaded_threads.contains("user:b"));
+            assert!(s.unloaded_threads.contains("group:g1"));
+        }
+
+        // Metadata-only queries return exact results without hydrating any thread.
+        let threads = store.list_threads();
+        assert_eq!(threads.len(), 3);
+        assert_eq!(threads[0].id, "g1");
+        assert_eq!(threads[1].id, "a");
+        assert_eq!(threads[1].unread, 2);
+        assert_eq!(threads[1].last_message.as_ref().unwrap().text, "three");
+        assert_eq!(threads[2].id, "b");
+        assert_eq!(threads[2].unread, 1);
+
+        assert_eq!(store.last_message(ThreadKind::User, "a").unwrap().id, "a3");
+        assert_eq!(store.message_count(ThreadKind::User, "a"), 3);
+        assert_eq!(store.message_count(ThreadKind::User, "b"), 1);
+        assert!(!store.has_only_history(ThreadKind::User, "a"));
+        assert!(store.has_only_history(ThreadKind::User, "b"));
+        assert_eq!(
+            store.newest_message_of_kind(ThreadKind::User),
+            Some((3000, "a3".into()))
+        );
+        assert_eq!(
+            store.newest_message_of_kind(ThreadKind::Group),
+            Some((4000, "g1m".into()))
+        );
+
+        // Partial mark_read prunes unread_timestamps without loading the thread file.
+        store.mark_read(ThreadKind::User, "a", Some(2000));
+        let a_summary = store
+            .list_threads()
+            .into_iter()
+            .find(|t| t.id == "a")
+            .unwrap();
+        assert_eq!(a_summary.unread, 1);
+        store.mark_read(ThreadKind::User, "a", Some(3000));
+        let a_summary = store
+            .list_threads()
+            .into_iter()
+            .find(|t| t.id == "a")
+            .unwrap();
+        assert_eq!(a_summary.unread, 0);
+
+        {
+            let s = store.inner.state.read().unwrap();
+            assert!(
+                s.messages.is_empty(),
+                "metadata queries & mark_read must never hydrate threads"
+            );
+            assert_eq!(s.unloaded_threads.len(), 3);
+        }
+
+        // Flushing metadata changes must NEVER delete untouched unloaded thread files.
+        store.flush();
+        let reopened = ChatStore::open(&dir);
+        assert_eq!(reopened.message_count(ThreadKind::User, "a"), 3);
+        assert_eq!(
+            reopened
+                .list_threads()
+                .into_iter()
+                .find(|t| t.id == "a")
+                .unwrap()
+                .unread,
+            0
+        );
+        assert_eq!(reopened.get_messages(ThreadKind::User, "a", None, None).len(), 3);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lazy_hydration_is_scoped_to_target_thread_only() {
+        let dir = temp_dir("zalo-store-lazy-scoped");
+        {
+            let store = ChatStore::open(&dir);
+            store.add_message(make_msg("a1", 1000, "a", "hello a", false));
+            store.add_message(make_msg("b1", 2000, "b", "hello b", false));
+            store.add_message(make_msg("c1", 3000, "c", "hello c", false));
+            store.flush();
+        }
+
+        let store = ChatStore::open(&dir);
+        // Opening thread A hydrates only thread A.
+        let a_msgs = store.get_messages(ThreadKind::User, "a", None, None);
+        assert_eq!(a_msgs.len(), 1);
+        assert_eq!(a_msgs[0].id, "a1");
+        {
+            let s = store.inner.state.read().unwrap();
+            assert!(s.messages.contains_key("user:a"));
+            assert!(!s.unloaded_threads.contains("user:a"));
+            assert!(!s.messages.contains_key("user:b"));
+            assert!(s.unloaded_threads.contains("user:b"));
+            assert!(!s.messages.contains_key("user:c"));
+            assert!(s.unloaded_threads.contains("user:c"));
+        }
+
+        // Mutating thread A via add_message leaves B and C unloaded.
+        assert!(store.add_message(make_msg("a2", 4000, "a", "second a", false)));
+        assert!(store.has_message_in_thread(ThreadKind::User, "a", "a2"));
+        assert!(!store.has_message_in_thread(ThreadKind::User, "a", "b1"));
+        {
+            let s = store.inner.state.read().unwrap();
+            assert!(!s.messages.contains_key("user:b"));
+            assert!(s.unloaded_threads.contains("user:b"));
+            assert!(!s.messages.contains_key("user:c"));
+            assert!(s.unloaded_threads.contains("user:c"));
+        }
+
+        // Thread-scoped lookup on B hydrates B while leaving C unloaded.
+        assert_eq!(
+            store
+                .find_message_in_thread(ThreadKind::User, "b", "b1")
+                .unwrap()
+                .text,
+            "hello b"
+        );
+        {
+            let s = store.inner.state.read().unwrap();
+            assert!(s.messages.contains_key("user:b"));
+            assert!(!s.unloaded_threads.contains("user:b"));
+            assert!(!s.messages.contains_key("user:c"));
+            assert!(s.unloaded_threads.contains("user:c"));
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn threadless_operations_work_on_unloaded_threads_without_loading_unrelated() {
+        let dir = temp_dir("zalo-store-lazy-threadless");
+        {
+            let store = ChatStore::open(&dir);
+            store.add_message(make_msg("a1", 1000, "a", "first a", false));
+            store.add_message(make_msg("a2", 1500, "a", "second a", false));
+            store.add_message(make_msg("b1", 2000, "b", "first b", false));
+            store.add_message(make_msg("b2", 2500, "b", "second b", false));
+            store.add_message(make_msg("c1", 3000, "c", "first c", false));
+            store.flush();
+        }
+
+        let store = ChatStore::open(&dir);
+        // Read-only find_message / has_message on non-last message must NOT retain threads in s.messages.
+        assert!(store.has_message("a1"));
+        assert_eq!(store.find_message("a1").unwrap().text, "first a");
+        assert!(!store.has_message("missing"));
+        {
+            let s = store.inner.state.read().unwrap();
+            assert!(s.messages.is_empty(), "read-only find_message must not retain unloaded threads");
+            assert_eq!(s.unloaded_threads.len(), 3);
+        }
+
+        // Mutating apply_reaction on a1 hydrates ONLY thread a; b and c stay unloaded.
+        let reacted = store.apply_reaction("a1", "a", "/-heart").unwrap();
+        assert!(reacted.reactions.is_some());
+        {
+            let s = store.inner.state.read().unwrap();
+            assert!(s.messages.contains_key("user:a"));
+            assert!(!s.messages.contains_key("user:b"));
+            assert!(s.unloaded_threads.contains("user:b"));
+            assert!(!s.messages.contains_key("user:c"));
+            assert!(s.unloaded_threads.contains("user:c"));
+        }
+
+        // Mutating apply_undo on b1 hydrates ONLY thread b; c stays unloaded.
+        let undone = store.apply_undo("b1").unwrap();
+        assert!(undone.recalled);
+        {
+            let s = store.inner.state.read().unwrap();
+            assert!(s.messages.contains_key("user:b"));
+            assert!(!s.messages.contains_key("user:c"));
+            assert!(s.unloaded_threads.contains("user:c"));
+        }
+
+        // Mutating delete_message on b2 removes it and updates cached summary.
+        let deleted = store.delete_message("b2").unwrap();
+        assert_eq!(deleted.id, "b2");
+        assert_eq!(store.message_count(ThreadKind::User, "b"), 1);
+        assert_eq!(store.last_message(ThreadKind::User, "b").unwrap().id, "b1");
+        {
+            let s = store.inner.state.read().unwrap();
+            assert!(!s.messages.contains_key("user:c"));
+            assert!(s.unloaded_threads.contains("user:c"));
+        }
+
+        // Persist and reopen to verify mutations survived cleanly and untouched c is intact.
+        store.flush();
+        let reopened = ChatStore::open(&dir);
+        assert!(reopened.find_message("a1").unwrap().reactions.is_some());
+        assert!(reopened.find_message("b1").unwrap().recalled);
+        assert!(reopened.find_message("b2").is_none());
+        assert_eq!(reopened.find_message("c1").unwrap().text, "first c");
+
+        // Deleting an unloaded thread works without reading its file and deletes it on flush.
+        reopened.delete_thread(ThreadKind::User, "c");
+        reopened.flush();
+        let after_del = ChatStore::open(&dir);
+        assert!(after_del.get_thread(ThreadKind::User, "c").is_none());
+        assert!(after_del.find_message("c1").is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_messages_early_exit_and_unloaded_pruning_preserves_unloaded_state() {
+        let dir = temp_dir("zalo-store-search-lazy");
+        {
+            let store = ChatStore::open(&dir);
+            // Thread old (unloaded): ts 100..=300
+            store.add_message(make_msg("old1", 100, "old", "target match old1", false));
+            store.add_message(make_msg("old2", 300, "old", "target match old2", false));
+            // Thread mid (will be loaded): ts 400..=700
+            store.add_message(make_msg("mid1", 400, "mid", "target match mid1", false));
+            store.add_message(make_msg("mid2", 600, "mid", "target match mid2", false));
+            store.add_message(make_msg("mid3", 700, "mid", "target match mid3 recalled", false));
+            store.apply_undo("mid3");
+            // Thread new (unloaded): ts 500..=900
+            store.add_message(make_msg("new1", 500, "new", "target match new1", false));
+            store.add_message(make_msg("new2", 800, "new", "no hit here", false));
+            store.add_message(make_msg("new3", 900, "new", "Target Match new3", false));
+            store.flush();
+        }
+
+        let store = ChatStore::open(&dir);
+        // Hydrate only `mid`; keep `old` and `new` unloaded.
+        assert_eq!(store.get_messages(ThreadKind::User, "mid", None, None).len(), 3);
+        {
+            let s = store.inner.state.read().unwrap();
+            assert!(s.messages.contains_key("user:mid"));
+            assert!(s.unloaded_threads.contains("user:old"));
+            assert!(s.unloaded_threads.contains("user:new"));
+        }
+
+        // Top-3 newest matches for "target match" across loaded + unloaded:
+        // new3 (900), mid2 (600), new1 (500). (mid3 is recalled; mid1=400, old2=300, old1=100 excluded)
+        let hits = store.search_messages("target match", Some(3));
+        let ids: Vec<&str> = hits.iter().map(|h| h.message.id.as_str()).collect();
+        assert_eq!(ids, vec!["new3", "mid2", "new1"]);
+
+        // Searching must leave previously unloaded threads unloaded.
+        {
+            let s = store.inner.state.read().unwrap();
+            assert!(!s.messages.contains_key("user:old"));
+            assert!(s.unloaded_threads.contains("user:old"));
+            assert!(!s.messages.contains_key("user:new"));
+            assert!(s.unloaded_threads.contains("user:new"));
+        }
+
+        // Full search returns all 6 non-recalled matches in descending timestamp order.
+        let all_hits = store.search_messages("target match", Some(50));
+        let all_ids: Vec<&str> = all_hits.iter().map(|h| h.message.id.as_str()).collect();
+        assert_eq!(all_ids, vec!["new3", "mid2", "new1", "mid1", "old2", "old1"]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_meta_without_thread_summaries_upgrades_cleanly() {
+        let dir = temp_dir("zalo-store-legacy-meta-upgrade");
+        {
+            let store = ChatStore::open(&dir);
+            store.add_message(make_msg("m1", 1000, "100", "older", false));
+            store.add_message(make_msg("m2", 2000, "100", "unread one", false));
+            store.add_message(make_msg("m3", 3000, "100", "unread two", false));
+            store.mark_read(ThreadKind::User, "100", Some(1000));
+            store.flush();
+        }
+
+        // Strip `threadSummaries` from meta.json to simulate upgrading from an older build.
+        let meta_path = dir.join("messages").join("meta.json");
+        let mut meta_val: Value =
+            serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
+        assert!(meta_val.as_object().unwrap().contains_key("threadSummaries"));
+        meta_val.as_object_mut().unwrap().remove("threadSummaries");
+        fs::write(&meta_path, serde_json::to_string(&meta_val).unwrap()).unwrap();
+
+        let upgraded = ChatStore::open(&dir);
+        // Even on upgrade, messages are summarized and dropped to keep RAM flat.
+        {
+            let s = upgraded.inner.state.read().unwrap();
+            assert!(s.messages.is_empty());
+            assert!(s.unloaded_threads.contains("user:100"));
+            assert!(s.meta_dirty);
+        }
+        let threads = upgraded.list_threads();
+        assert_eq!(threads.len(), 1);
+        assert_eq!(threads[0].unread, 2);
+        assert_eq!(threads[0].last_message.as_ref().unwrap().text, "unread two");
+        assert_eq!(upgraded.message_count(ThreadKind::User, "100"), 3);
+
+        // Flushing writes `threadSummaries` back to meta.json.
+        upgraded.flush();
+        let saved_meta: Value =
+            serde_json::from_str(&fs::read_to_string(&meta_path).unwrap()).unwrap();
+        assert!(saved_meta
+            .as_object()
+            .unwrap()
+            .contains_key("threadSummaries"));
+        assert_eq!(upgraded.get_messages(ThreadKind::User, "100", None, None).len(), 3);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn indexed_ologn_lookup_handles_duplicate_timestamps_eviction_and_deletes() {
+        let store = ChatStore::in_memory();
+        // Insert 10 messages sharing the exact same timestamp, bracketed by earlier/later messages.
+        store.add_message(make_msg("early", 1000, "100", "early", false));
+        for i in 0..10 {
+            store.add_message(make_msg(&format!("dup{i}"), 5000, "100", &format!("d{i}"), false));
+        }
+        store.add_message(make_msg("late", 9000, "100", "late", false));
+
+        for i in 0..10 {
+            let id = format!("dup{i}");
+            assert_eq!(store.find_message(&id).unwrap().text, format!("d{i}"));
+        }
+
+        // Mutate and delete in the middle of duplicate timestamps.
+        assert!(store.apply_reaction("dup5", "100", "/-heart").is_some());
+        assert!(store.find_message("dup5").unwrap().reactions.is_some());
+        assert!(store.apply_undo("dup3").unwrap().recalled);
+        assert!(store.find_message("dup3").unwrap().recalled);
+        assert_eq!(store.delete_message("dup7").unwrap().id, "dup7");
+        assert!(store.find_message("dup7").is_none());
+        assert_eq!(store.find_message("dup6").unwrap().text, "d6");
+        assert_eq!(store.find_message("dup8").unwrap().text, "d8");
+
+        // Trigger eviction past MAX_MESSAGES_PER_THREAD and verify evicted IDs vanish cleanly.
+        for i in 0..MAX_MESSAGES_PER_THREAD {
+            store.add_message(make_msg(
+                &format!("fill{i}"),
+                10_000 + i as i64,
+                "100",
+                "fill",
+                false,
+            ));
+        }
+        assert!(store.find_message("early").is_none());
+        assert!(store.find_message("dup0").is_none());
+        assert!(store.find_message("late").is_none());
+        assert!(store.find_message("fill0").is_some());
+        assert!(store.find_message(&format!("fill{}", MAX_MESSAGES_PER_THREAD - 1)).is_some());
     }
 }
 

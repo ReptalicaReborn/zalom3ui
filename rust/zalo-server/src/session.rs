@@ -440,7 +440,7 @@ impl ZaloSession {
         let call_trace = CallTrace::new(&data_dir);
         let replay = ReplayHub::open(&data_dir, now_ms());
         let socket_log = SocketLog::open(&data_dir);
-        let (events_tx, _) = broadcast::channel(64);
+        let (events_tx, _) = broadcast::channel(512);
         let (state_tx, _) = watch::channel(SessionState::LoggedOut);
         let (voip_tx, _) = broadcast::channel(16);
         let (history_sync_tx, _) = broadcast::channel(16);
@@ -1320,15 +1320,31 @@ impl ZaloSession {
                     .map(val_to_string)
                     .unwrap_or_default();
                 if !global_id.is_empty() {
-                    if let Some(updated) = self.store.apply_undo_keeping(&global_id, self.prefs.get().keep_recalled) {
+                    let keep = self.prefs.get().keep_recalled;
+                    let updated = if !undo.thread_id.is_empty() {
+                        let kind = from_thread_type(undo.thread_type);
+                        self.store.apply_undo_keeping_in_thread(
+                            kind,
+                            &undo.thread_id,
+                            &global_id,
+                            keep,
+                        )
+                    } else {
+                        self.store.apply_undo_keeping(&global_id, keep)
+                    };
+                    if let Some(updated) = updated {
                         self.broadcast_message_updated(&updated);
                     }
                 }
             }
-            WsEvent::Reactions { reactions, .. } => {
+            WsEvent::Reactions {
+                thread_type,
+                reactions,
+                ..
+            } => {
                 let mut changed = Vec::new();
                 for r in reactions {
-                    self.handle_reaction_event(&r, &mut changed);
+                    self.handle_reaction_event(thread_type, &r, &mut changed);
                 }
                 self.broadcast_messages_updated(changed);
             }
@@ -1660,17 +1676,29 @@ impl ZaloSession {
             // turn it into a "Message recalled" placeholder of its own.
             return Ingested::Undo { already_stored: false };
         }
+        let kind = from_thread_type(raw.thread_type);
         if let Some(recalled_id) = recalled_message_id(&raw.data) {
             if let Some(b) = batch.as_mut() {
                 self.flush_message_batch(b);
             }
-            let already_stored = self.store.has_message(&recalled_id);
-            if let Some(updated) = self.store.apply_undo_keeping(&recalled_id, self.prefs.get().keep_recalled) {
+            let keep = self.prefs.get().keep_recalled;
+            let already_stored = if !raw.thread_id.is_empty() {
+                self.store
+                    .has_message_in_thread(kind, &raw.thread_id, &recalled_id)
+            } else {
+                self.store.has_message(&recalled_id)
+            };
+            let updated = if !raw.thread_id.is_empty() {
+                self.store
+                    .apply_undo_keeping_in_thread(kind, &raw.thread_id, &recalled_id, keep)
+            } else {
+                self.store.apply_undo_keeping(&recalled_id, keep)
+            };
+            if let Some(updated) = updated {
                 self.broadcast_message_updated(&updated);
             }
             return Ingested::Undo { already_stored };
         }
-        let kind = from_thread_type(raw.thread_type);
         let own_id = self.own_id();
         if let Some(sync) = delete_sync_record(&raw.data, raw.is_self, own_id.as_deref()) {
             if let Some(b) = batch.as_mut() {
@@ -1701,7 +1729,9 @@ impl ZaloSession {
             }
         }
 
-        let already_stored = self.store.has_message(&msg.id);
+        let already_stored = self
+            .store
+            .has_message_in_thread(msg.thread_kind, &msg.thread_id, &msg.id);
         let outcome = Ingested::Message {
             ts: msg.ts,
             id: msg.id.clone(),
@@ -1716,7 +1746,7 @@ impl ZaloSession {
             let public_msg = public_msg.or_else(|| {
                 if let Ingested::Message { ref id, .. } = outcome {
                     self.store
-                        .find_message(id)
+                        .find_message_in_thread(kind, &raw.thread_id, id)
                         .map(|m| to_public_message(&m, own_id.as_deref()))
                 } else {
                     None
@@ -1876,7 +1906,12 @@ impl ZaloSession {
     }
 
     /// Applies one reaction record; the messages it changed are added to `changed`.
-    fn handle_reaction_event(&self, r: &Value, changed: &mut Vec<StoredMessage>) {
+    fn handle_reaction_event(
+        &self,
+        thread_type: ThreadType,
+        r: &Value,
+        changed: &mut Vec<StoredMessage>,
+    ) {
         let Some(data) = r.get("data") else {
             return;
         };
@@ -1897,6 +1932,11 @@ impl ZaloSession {
             _ if !ts.is_empty() => Some(format!("{ts}:{uid_from}:{r_icon}")),
             _ => None,
         };
+        let kind = from_thread_type(thread_type);
+        let thread_id = r
+            .get("threadId")
+            .map(val_to_string)
+            .filter(|s| !s.is_empty() && s != "0");
         if let Some(arr) = content.get("rMsg").and_then(|v| v.as_array()) {
             for target in arr {
                 let g_msg_id = target
@@ -1906,13 +1946,26 @@ impl ZaloSession {
                     .unwrap_or_default();
                 if !g_msg_id.is_empty() {
                     // The same record can hit several messages, so the id is per message.
-                    if let Some(updated) = self.store.apply_reaction_record(
-                        &g_msg_id,
-                        &uid_from,
-                        r_icon,
-                        record_id.as_deref(),
-                        own,
-                    ) {
+                    let updated = if let Some(ref tid) = thread_id {
+                        self.store.apply_reaction_record_in_thread(
+                            kind,
+                            tid,
+                            &g_msg_id,
+                            &uid_from,
+                            r_icon,
+                            record_id.as_deref(),
+                            own,
+                        )
+                    } else {
+                        self.store.apply_reaction_record(
+                            &g_msg_id,
+                            &uid_from,
+                            r_icon,
+                            record_id.as_deref(),
+                            own,
+                        )
+                    };
+                    if let Some(updated) = updated {
                         changed.push(updated);
                     }
                 }
@@ -2006,7 +2059,10 @@ impl ZaloSession {
                         changed.extend(self.store.apply_seen(ThreadKind::Group, &tid, &msg_id, &seen_by));
                     }
                     if is_self {
-                        if let Some(msg) = self.store.find_message(&msg_id) {
+                        if let Some(msg) =
+                            self.store
+                                .find_message_in_thread(ThreadKind::Group, &tid, &msg_id)
+                        {
                             self.store.mark_read(ThreadKind::Group, &tid, Some(msg.ts));
                             self.broadcast_event(json!({
                                 "type": "read",
@@ -2034,7 +2090,7 @@ impl ZaloSession {
                     if is_self {
                         let ts = self
                             .store
-                            .find_message(&msg_id)
+                            .find_message_in_thread(ThreadKind::User, &tid, &msg_id)
                             .map(|m| m.ts)
                             .unwrap_or_else(now_ms);
                         self.store.mark_read(ThreadKind::User, &tid, Some(ts));
@@ -4541,8 +4597,7 @@ impl ZaloSession {
     ) -> Result<(StoredMessage, crate::types::RawRef), HttpError> {
         let msg = self
             .store
-            .find_message(msg_id)
-            .filter(|m| m.thread_kind == kind && m.thread_id == thread_id)
+            .find_message_in_thread(kind, thread_id, msg_id)
             .ok_or_else(|| HttpError::not_found("Message not found"))?;
         let raw = msg
             .raw
