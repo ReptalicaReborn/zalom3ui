@@ -37,6 +37,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -1256,7 +1257,10 @@ private fun MessageList(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // Newest at the bottom: reverseLayout keeps the view pinned to the latest message.
-    val items = remember(chat.messages, chat.firstUnreadId) { buildChatItems(chat.messages, chat.firstUnreadId) }
+    val selectionMode = selectedIds.isNotEmpty()
+    val items = remember(chat.messages, chat.firstUnreadId, selectionMode) {
+        buildChatItems(chat.messages, chat.firstUnreadId, groupPhotos = !selectionMode)
+    }
     val reversedItems = remember(items) { items.asReversed() }
     // The list reads each row's content type on every measure pass, so a row is classified once per list.
     val rowTypes = remember(reversedItems) { arrayOfNulls<String>(reversedItems.size) }
@@ -1264,7 +1268,6 @@ private fun MessageList(
     val reversedOutbox = remember(outboxEntries) { outboxEntries.asReversed() }
     val bottomOffset = (if (typing != null) 1 else 0) + reversedOutbox.size + reversedPending.size
     val isGroup = chat.kind == "group"
-    val selectionMode = selectedIds.isNotEmpty()
     val unreadCount = remember(chat.messages, chat.firstUnreadId) {
         val start = chat.messages.indexOfFirst { it.id == chat.firstUnreadId }
         if (start < 0) 0 else chat.messages.drop(start).count { !it.isSelf }
@@ -1391,7 +1394,7 @@ private fun MessageList(
                         is ChatItem.Single -> {
                             val msg = item.msg
                             val isSelected = msg.id in selectedIds
-                            val isSearchFocused = searchFocusedId == msg.id
+                            val isSearchFocused = searchFocusedId?.let(item::containsId) == true
                             when {
                                 item.isCallLog -> CallSystemRow(
                                     msg = msg,
@@ -1425,16 +1428,22 @@ private fun MessageList(
                                     val older = olderSingle?.msg
                                     val newer = newerSingle?.msg
                                     val firstOfRun = older == null || older.fromId != msg.fromId || olderSingle.oldestDayKey != item.oldestDayKey ||
-                                        msg.ts - older.ts > GROUP_GAP_MS || msg.id == chat.firstUnreadId
+                                        item.oldestTs - older.ts > GROUP_GAP_MS || item.firstUnreadAnchor
                                     val lastOfRun = newer == null || newer.fromId != msg.fromId || newerSingle.oldestDayKey != item.oldestDayKey ||
-                                        newer.ts - msg.ts > GROUP_GAP_MS || newer.id == chat.firstUnreadId
+                                        newerSingle.oldestTs - msg.ts > GROUP_GAP_MS || newerSingle.firstUnreadAnchor
                                     MessageRow(
                                         msg = msg,
+                                        collage = if (item.photos.isEmpty()) null else {
+                                            {
+                                                PhotoCollage(item.photos, onOpenImage, onOpenMenu,
+                                                    if (doubleTapReact) onDoubleTapReact else null)
+                                            }
+                                        },
                                         isGroup = isGroup,
                                         firstOfRun = firstOfRun,
                                         lastOfRun = lastOfRun,
                                         maxBubble = maxBubble,
-                                        highlighted = highlightedMsgId == msg.id,
+                                        highlighted = highlightedMsgId?.let(item::containsId) == true,
                                         searchFocused = isSearchFocused,
                                         selectionMode = selectionMode,
                                         selected = isSelected,
@@ -1840,13 +1849,15 @@ internal sealed interface ChatItem {
         val isCallLog: Boolean = isCallLogMessage(msg),
         val systemLabel: String? = if (isCallLog) null else systemMessageLabel(msg),
         override val oldestDayKey: Long = dayKey(msg.ts),
+        // For a collage the newest message supplies the footer and delivery state.
+        val photos: List<ChatMessage> = emptyList(),
     ) : ChatItem {
         override val key: String get() = msg.id
-        override val oldestTs: Long get() = msg.ts
+        override val oldestTs: Long get() = photos.firstOrNull()?.ts ?: msg.ts
         override val newestTs: Long get() = msg.ts
         override val newestDayKey: Long get() = oldestDayKey
         val isSystemLike: Boolean get() = isCallLog || systemLabel != null
-        override fun containsId(id: String): Boolean = msg.id == id
+        override fun containsId(id: String): Boolean = msg.id == id || photos.any { it.id == id }
     }
 
     /** Two or more consecutive call log entries within [CALL_GROUP_WINDOW_MS] on the same day. */
@@ -1872,17 +1883,26 @@ private fun isCallLogMessage(msg: ChatMessage): Boolean = !msg.recalled && msg.a
 private fun chatItemContentType(item: ChatItem): String = when (item) {
     is ChatItem.CallGroup -> "call-group"
     is ChatItem.Single -> when {
+        item.photos.isNotEmpty() -> "collage"
         item.isCallLog -> "call"
         item.systemLabel != null -> "system"
         else -> "message"
     }
 }
 
-/** Groups consecutive same-day call log entries within [windowMs] without crossing [firstUnreadId]. */
+private fun ChatMessage.canGroupPhoto(): Boolean {
+    val a = attachment ?: return false
+    return a.kind == "photo" && a.renderer() == MediaRenderer.PHOTO && a.image != null &&
+        !recalled && quote == null && reactions.isEmpty() && a.caption().isNullOrBlank() &&
+        (isSelf || fromId.isNotBlank()) && systemMessageLabel(this) == null
+}
+
+/** Group only within a day and on the same side of the unread divider. */
 internal fun buildChatItems(
     messages: List<ChatMessage>,
     firstUnreadId: String?,
     windowMs: Long = CALL_GROUP_WINDOW_MS,
+    groupPhotos: Boolean = true,
 ): List<ChatItem> {
     if (messages.isEmpty()) return emptyList()
     val out = ArrayList<ChatItem>(messages.size)
@@ -1890,6 +1910,22 @@ internal fun buildChatItems(
     while (i < messages.size) {
         val m = messages[i]
         val mDayKey = dayKey(m.ts)
+        if (groupPhotos && m.canGroupPhoto()) {
+            var end = i + 1
+            while (end < messages.size && end - i < 9) {
+                val next = messages[end]
+                if (next.id == firstUnreadId || next.fromId != m.fromId || next.isSelf != m.isSelf ||
+                    next.ts - m.ts !in 0L..30_000L || dayKey(next.ts) != mDayKey || !next.canGroupPhoto()
+                ) break
+                end++
+            }
+            if (end > i + 1) {
+                out += ChatItem.Single(messages[end - 1], m.id == firstUnreadId,
+                    photos = messages.subList(i, end).toList())
+                i = end
+                continue
+            }
+        }
         if (!isCallLogMessage(m)) {
             out += ChatItem.Single(
                 msg = m,
@@ -2160,6 +2196,7 @@ private fun SelectionCheckIndicator(selected: Boolean, modifier: Modifier = Modi
 @Composable
 private fun MessageRow(
     msg: ChatMessage,
+    collage: (@Composable () -> Unit)?,
     isGroup: Boolean,
     firstOfRun: Boolean,
     lastOfRun: Boolean,
@@ -2328,6 +2365,7 @@ private fun MessageRow(
                     } else {
                         Bubble(
                             msg = msg,
+                            collage = collage,
                             isGroup = isGroup,
                             firstOfRun = firstOfRun,
                             lastOfRun = lastOfRun,
@@ -2357,6 +2395,7 @@ private fun MessageRow(
 @Composable
 private fun Bubble(
     msg: ChatMessage,
+    collage: (@Composable () -> Unit)? = null,
     isGroup: Boolean,
     firstOfRun: Boolean,
     lastOfRun: Boolean,
@@ -2437,7 +2476,8 @@ private fun Bubble(
                     }
                 }
                 Box {
-                    AttachmentContent(attachment, onOutgoing = self, onOpenImage = onOpenImage, edgeToEdge = true)
+                    if (collage != null) collage()
+                    else AttachmentContent(attachment, onOutgoing = self, onOpenImage = onOpenImage, edgeToEdge = true)
                     if (caption.isNullOrBlank()) {
                         Surface(
                             shape = CircleShape,
@@ -4082,4 +4122,55 @@ internal fun mentionQueryAt(value: TextFieldValue): Pair<Int, String>? {
     val query = before.substring(at + 1)
     if (query.length > 30 || '\n' in query || query.startsWith(" ")) return null
     return at to query
+}
+
+
+internal fun photoRowSizes(count: Int): List<Int> = when (count) {
+    2, 3 -> listOf(count)
+    4 -> listOf(2, 2)
+    5 -> listOf(2, 3)
+    6 -> listOf(3, 3)
+    7 -> listOf(2, 2, 3)
+    8 -> listOf(2, 3, 3)
+    9 -> listOf(3, 3, 3)
+    else -> error("Unexpected collage size $count")
+}
+
+@Composable
+private fun PhotoCollage(
+    photos: List<ChatMessage>,
+    open: (String, String) -> Unit,
+    menu: (ChatMessage) -> Unit,
+    react: ((ChatMessage) -> Unit)?,
+) {
+    val gap = Arrangement.spacedBy(3.dp)
+    Column(verticalArrangement = gap) {
+        var start = 0
+        for (columns in photoRowSizes(photos.size)) {
+            val offset = start
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = gap) {
+                repeat(columns) { index ->
+                    val photo = photos[offset + index]
+                    val a = requireNotNull(photo.attachment)
+                    val preview = requireNotNull(a.image)
+                    val full = a.remoteHref ?: preview
+                    androidx.compose.runtime.key(photo.id) {
+                        MediaFrame(
+                            url = preview,
+                            aspect = 1f,
+                            frame = Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(3.dp)),
+                            fallbackUrl = full.takeIf { it != preview },
+                            sizeBytes = a.size,
+                            onLongPress = { menu(photo) },
+                            onDoubleTap = if (react != null && canDoubleTapReact(photo)) {
+                                { react(photo) }
+                            } else null,
+                            onClick = { open(photo.id, full) },
+                        )
+                    }
+                }
+            }
+            start += columns
+        }
+    }
 }

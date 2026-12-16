@@ -157,4 +157,40 @@ class ChatExpressiveTest {
         assertEquals(1, findChatPhotoIndex(entries, null, "https://cdn/g1.gif"))
         assertEquals(-1, findChatPhotoIndex(entries, "missing", "https://cdn/missing.jpg"))
     }
+
+    @Test
+    fun photoCollagesKeepMessageIdsAndBoundaries() {
+        val a = Attachment(kind = "photo", href = "https://example.org/photo.jpg")
+        val photos = (1..10).map {
+            msg("$it", "", 43_200_000L + it, attachment = a).copy(fromId = "alice")
+        }
+        val rows = buildChatItems(photos, null)
+        assertEquals(2, rows.size)
+        assertEquals(photos.take(9), (rows.first() as ChatItem.Single).photos)
+        assertTrue(rows.first().containsId("4"))
+        assertEquals(10, buildChatItems(photos, null, groupPhotos = false).size)
+        val split = buildChatItems(photos, "5")
+        assertEquals(4, (split.first() as ChatItem.Single).photos.size)
+        assertTrue(split.last().firstUnreadAnchor)
+        val second = photos[1]
+        for (other in listOf(
+            second.copy(fromId = "bob"),
+            second.copy(ts = second.ts + 31_000L),
+            second.copy(recalled = true),
+            second.copy(attachment = a.copy(title = "A caption")),
+            second.copy(attachment = a.copy(kind = "gif")),
+        )) {
+            assertEquals(2, buildChatItems(listOf(photos.first(), other), null).size)
+        }
+    }
+
+    @Test
+    fun collageRowsFitEveryPhoto() {
+        assertEquals(listOf(2, 3, 3), photoRowSizes(8))
+        for (count in 2..9) {
+            val sizes = photoRowSizes(count)
+            assertEquals(count, sizes.sum())
+            assertTrue(sizes.all { it in 2..3 })
+        }
+    }
 }

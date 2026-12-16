@@ -25,6 +25,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
@@ -445,12 +446,16 @@ internal fun mediaFrameModifier(edgeToEdge: Boolean, aspect: Float): Modifier = 
  * still reaches [onClick]. [staticFrame] draws only the first frame of an animated image. [overlay] sits on top.
  */
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 internal fun MediaFrame(
     url: String,
     aspect: Float,
     edgeToEdge: Boolean = false,
     fallbackUrl: String? = null,
     sizeBytes: Long? = null,
+    frame: Modifier? = null,
+    onLongPress: (() -> Unit)? = null,
+    onDoubleTap: (() -> Unit)? = null,
     passThroughTaps: Boolean = false,
     staticFrame: Boolean = false,
     overlay: @Composable BoxScope.() -> Unit = {},
@@ -462,7 +467,7 @@ internal fun MediaFrame(
     val allowNetwork = mayUseNetwork(saver.enabled, saver.metered, tapped)
     var blocked by remember(url, allowNetwork) { mutableStateOf(false) }
     var activeUrl by remember(url, fallbackUrl) { mutableStateOf(url) }
-    val frameMod = mediaFrameModifier(edgeToEdge, aspect)
+    val frameMod = frame ?: mediaFrameModifier(edgeToEdge, aspect)
     // A photo we just sent can fail to load until Zalo has processed the upload, so a failure is retried a few
     // times (and on tap) before it counts. Each attempt is a new request; Coil caches no failures.
     var attempt by remember(url, fallbackUrl) { mutableStateOf(0) }
@@ -478,7 +483,7 @@ internal fun MediaFrame(
     // Placeholder under the photo (no subcomposition per bubble): hidden in the draw phase once loaded so
     // RAM cache hits and Loading->Success transitions don't recompose MediaFrame.
     val loaded = remember(activeUrl, attempt) { mutableStateOf(false) }
-    val clickMod = Modifier.clickable {
+    val handleTap: () -> Unit = {
         when (frameTap(blocked, failed, passThroughTaps)) {
             FrameTap.LOAD_PREVIEW -> tapped = true
             FrameTap.LOAD_PREVIEW_AND_OPEN -> {
@@ -493,6 +498,8 @@ internal fun MediaFrame(
             FrameTap.OPEN -> onClick()
         }
     }
+    val clickMod = if (onLongPress == null) Modifier.clickable(onClick = handleTap)
+    else Modifier.combinedClickable(onLongClick = onLongPress, onDoubleClick = onDoubleTap, onClick = handleTap)
     Box(frameMod.then(clickMod)) {
         if (blocked) {
             DataSaverPlaceholder(sizeBytes)
