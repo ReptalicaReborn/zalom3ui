@@ -1,8 +1,11 @@
 //! Replay instrumentation: what Zalo replays after time offline, and how much of it we already had.
 //!
 //! On every `Connected`, the session asks Zalo to replay what was missed
-//! (`request_old_messages`). Nobody knows how much Zalo replays, nor what `lastId` does, so this
-//! module records, per connect, a *replay report*:
+//! (`request_old_messages`). Zalo keeps about a week and answers with the *oldest* 50 messages
+//! after `lastId`, plus a `more` flag, so one request with `lastId: null` returns week-old messages
+//! and never reaches the recent ones. The default mode, [`ReplayMode::CatchUp`], therefore keeps a
+//! cursor per kind (the last id Zalo replayed, in `replay-cursor.json`) and asks on from it until
+//! `more` is 0. This module also records, per connect, a *replay report*:
 //!
 //! * how long we were offline (see [`ListenerClock`]),
 //! * per kind (1:1 / group): the newest stored message before the replay,
@@ -14,8 +17,8 @@
 //! and rendered as plain text by `GET /api/debug/replay-log`. **No message content is recorded:**
 //! ids, counts, timestamps and kinds only.
 //!
-//! [`ReplayMode`] (`PUT /api/debug/replay-mode`) selects the experiment: `null` (today's request
-//! with `lastId: null`), `newest` (`lastId` = newest stored id of that kind) or `page` (`null`
+//! [`ReplayMode`] (`PUT /api/debug/replay-mode`) can select an experiment instead: `null` (one
+//! request with `lastId: null`), `newest` (`lastId` = newest stored id of that kind) or `page` (`null`
 //! first, then page back with the oldest id of each full, non-overlapping batch, up to
 //! [`MAX_PAGES`] requests per kind).
 
@@ -26,6 +29,9 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use zalo_proto::listener::msg_id_after;
+use zalo_proto::ReplayPage;
 
 use crate::log::create_dir_private;
 use crate::types::ThreadKind;
@@ -40,6 +46,13 @@ pub const FULL_BATCH_FLOOR: usize = 10;
 /// How often the "last seen alive" time is rewritten while connected.
 const LAST_SEEN_WRITE_EVERY_MS: i64 = 30_000;
 
+/// Most requests per kind in one connect in `catch_up` mode (a runaway guard: 20,000 messages). The
+/// cursor is kept, so the next connect goes on from there.
+pub const MAX_CATCH_UP_PAGES: usize = 400;
+/// Zalo's page size, used only when a reply has no `more` flag.
+const ZALO_PAGE_SIZE: usize = 50;
+
+const CURSOR_FILE: &str = "replay-cursor.json";
 const REPORTS_FILE: &str = "replay-log.json";
 const MODE_FILE: &str = "replay-mode.json";
 const CLOCK_FILE: &str = "listener-state.json";
@@ -48,8 +61,10 @@ const CLOCK_FILE: &str = "listener-state.json";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReplayMode {
-    /// `lastId: null`, once (today's behavior).
+    /// From the saved cursor forward, until Zalo has no more.
     #[default]
+    CatchUp,
+    /// `lastId: null`, once.
     Null,
     /// `lastId` = the newest stored message id of that kind.
     Newest,
@@ -60,18 +75,20 @@ pub enum ReplayMode {
 impl ReplayMode {
     pub fn as_str(self) -> &'static str {
         match self {
+            ReplayMode::CatchUp => "catch_up",
             ReplayMode::Null => "null",
             ReplayMode::Newest => "newest",
             ReplayMode::Page => "page",
         }
     }
 
-    /// Parses the `mode` of `PUT /api/debug/replay-mode`: `"null"`, `"newest"`, `"page"`, or a
+    /// Parses the `mode` of `PUT /api/debug/replay-mode`: `"catch_up"`, `"null"`, `"newest"`, `"page"`, or a
     /// JSON `null`.
     pub fn parse(v: &Value) -> Option<Self> {
         match v {
             Value::Null => Some(ReplayMode::Null),
             Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "catch_up" => Some(ReplayMode::CatchUp),
                 "null" => Some(ReplayMode::Null),
                 "newest" => Some(ReplayMode::Newest),
                 "page" => Some(ReplayMode::Page),
@@ -180,6 +197,8 @@ pub struct BatchStats {
     pub newest: Option<(i64, String)>,
     pub already_stored: usize,
     pub new: usize,
+    /// Where the batch ends (see [`ReplayPage`]).
+    pub page: ReplayPage,
 }
 
 impl BatchStats {
@@ -473,7 +492,54 @@ pub struct ReplayPlan {
     pub group_last_id: Option<String>,
 }
 
+/// The last id Zalo replayed, per kind. Only replays move it, never live messages: a message the
+/// live socket lost is then still picked up by the next connect.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayCursor {
+    #[serde(default)]
+    user: Option<String>,
+    #[serde(default)]
+    group: Option<String>,
+}
+
+impl ReplayCursor {
+    fn get(&self, kind: ThreadKind) -> &Option<String> {
+        match kind {
+            ThreadKind::User => &self.user,
+            ThreadKind::Group => &self.group,
+        }
+    }
+
+    fn get_mut(&mut self, kind: ThreadKind) -> &mut Option<String> {
+        match kind {
+            ThreadKind::User => &mut self.user,
+            ThreadKind::Group => &mut self.group,
+        }
+    }
+
+    /// Moves past `page`; returns the `lastId` to ask for next, or `None` when caught up.
+    fn advance(&mut self, kind: ThreadKind, page: &ReplayPage) -> Option<String> {
+        let slot = self.get_mut(kind);
+        let Some(id) = page.cursor.as_ref() else {
+            if page.count == 0 && page.more.is_none() {
+                // Not a normal reply (an error, e.g. an id Zalo no longer accepts): start over
+                // from the oldest message Zalo keeps on the next connect.
+                *slot = None;
+            }
+            return None;
+        };
+        if slot.as_deref().is_some_and(|c| !msg_id_after(id, c)) {
+            return None;
+        }
+        *slot = Some(id.clone());
+        page.more
+            .unwrap_or(page.count >= ZALO_PAGE_SIZE)
+            .then(|| id.clone())
+    }
+}
+
 struct HubState {
+    cursor: ReplayCursor,
     reports: Vec<ReplayReport>,
     clock: ListenerClock,
 }
@@ -497,12 +563,17 @@ impl ReplayHub {
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|v| v.get("mode").and_then(ReplayMode::parse))
             .unwrap_or_default();
+        let cursor = fs::read_to_string(dir.join(CURSOR_FILE))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
         let writer = DiskWriter::new();
         Self {
             dir: dir.to_path_buf(),
             writer: std::sync::Arc::clone(&writer),
             mode: Mutex::new(mode),
             state: Mutex::new(HubState {
+                cursor,
                 reports,
                 clock: ListenerClock::open(dir, now, writer),
             }),
@@ -526,6 +597,41 @@ impl ReplayHub {
         );
     }
 
+    /// The cursor as it is now (in memory). Save it with [`Self::save_cursor`] once the messages up
+    /// to it are on disk.
+    pub fn cursor(&self) -> ReplayCursor {
+        self.lock().cursor.clone()
+    }
+
+    /// Persists `cursor`. Saving it before the messages it covers could lose them for good: after a
+    /// crash the next connect would ask from beyond them.
+    pub fn save_cursor(&self, cursor: &ReplayCursor) {
+        self.writer.write_value(self.dir.join(CURSOR_FILE), cursor);
+    }
+
+    /// Forgets the cursor (logout: the next account starts from the oldest message Zalo keeps).
+    pub fn clear_cursor(&self) {
+        self.lock().cursor = ReplayCursor::default();
+        self.save_cursor(&ReplayCursor::default());
+    }
+
+    /// The `lastId` for a request outside a connect's replay (`null` except in `catch_up` mode).
+    pub fn last_id(&self, kind: ThreadKind) -> Option<String> {
+        match self.mode() {
+            ReplayMode::CatchUp => self.lock().cursor.get(kind).clone(),
+            _ => None,
+        }
+    }
+
+    /// Moves the cursor past a batch that is not part of a connect's replay report. Returns the
+    /// `lastId` to ask for next, if there is more.
+    pub fn advance(&self, kind: ThreadKind, page: &ReplayPage) -> Option<String> {
+        match self.mode() {
+            ReplayMode::CatchUp => self.lock().cursor.advance(kind, page),
+            _ => None,
+        }
+    }
+
     /// Waits for any queued replay/clock/mode writes to reach disk (on a blocking thread).
     pub async fn flush(&self) {
         let writer = std::sync::Arc::clone(&self.writer);
@@ -542,13 +648,15 @@ impl ReplayHub {
         let mode = self.mode();
         let mut st = self.lock();
         let (offline_ms, offline_source) = st.clock.on_connected(now);
-        let pick = |before: &Option<(i64, String)>| match mode {
+        let cursor = st.cursor.clone();
+        let pick = |kind: ThreadKind, before: &Option<(i64, String)>| match mode {
+            ReplayMode::CatchUp => cursor.get(kind).clone(),
             ReplayMode::Newest => before.as_ref().map(|(_, id)| id.clone()),
             ReplayMode::Null | ReplayMode::Page => None,
         };
         let plan = ReplayPlan {
-            user_last_id: pick(&before_user),
-            group_last_id: pick(&before_group),
+            user_last_id: pick(ThreadKind::User, &before_user),
+            group_last_id: pick(ThreadKind::Group, &before_group),
         };
         let mut user = KindReport::new(before_user);
         user.pages
@@ -572,12 +680,16 @@ impl ReplayHub {
         plan
     }
 
-    /// Records one received batch for `kind`. In `page` mode, returns the `lastId` of the next
+    /// Records one received batch for `kind`. In `catch_up` and `page` mode, returns the `lastId` of the next
     /// request the session should send (and records that request).
     pub fn record_batch(&self, now: i64, kind: ThreadKind, stats: BatchStats) -> Option<String> {
         let mode = self.mode();
         let mut st = self.lock();
         let prior_max = max_batch(&st.reports[..st.reports.len().saturating_sub(1)]);
+        let onward = match mode {
+            ReplayMode::CatchUp => st.cursor.advance(kind, &stats.page),
+            _ => None,
+        };
         let report = st.reports.last_mut()?;
         let kr = report.kind_mut(kind);
         let full = looks_full(stats.count, prior_max);
@@ -607,11 +719,29 @@ impl ReplayHub {
         let page_oldest_ts = page.oldest_ts;
         let page_oldest_id = page.oldest_id.clone();
         let page_last_id = page.last_id.clone();
-        let (verdict, reason) = verdict_for(kr.newest_stored_ts, &kr.pages);
+        let (verdict, reason) = match (mode, stats.page.more) {
+            (ReplayMode::CatchUp, Some(true)) => {
+                (Verdict::PossibleGap, "Zalo has more messages after the last batch")
+            }
+            (ReplayMode::CatchUp, Some(false)) if kr.pages.iter().all(|p| p.count == 0) => {
+                (Verdict::NothingMissed, "Zalo replayed nothing")
+            }
+            (ReplayMode::CatchUp, Some(false)) => {
+                (Verdict::Covered, "caught up: Zalo has no more messages")
+            }
+            _ => verdict_for(kr.newest_stored_ts, &kr.pages),
+        };
         kr.verdict = verdict;
         kr.verdict_reason = reason.to_string();
 
         let mut next = None;
+        if let Some(id) = onward {
+            let requested = kr.pages.iter().filter(|p| p.requested).count();
+            if requested < MAX_CATCH_UP_PAGES {
+                kr.pages.push(PageRecord::requested(Some(id.clone()), now));
+                next = Some(id);
+            }
+        }
         if mode == ReplayMode::Page && is_last && full {
             let requested = kr.pages.iter().filter(|p| p.requested).count();
             let overlaps = match (kr.newest_stored_ts, page_oldest_ts) {
@@ -827,7 +957,11 @@ mod tests {
         assert_eq!(ReplayMode::parse(&json!("page")), Some(ReplayMode::Page));
         assert_eq!(ReplayMode::parse(&json!("all")), None);
         assert_eq!(ReplayMode::parse(&json!(3)), None);
-        assert_eq!(ReplayMode::default(), ReplayMode::Null);
+        assert_eq!(
+            ReplayMode::parse(&json!("catch_up")),
+            Some(ReplayMode::CatchUp)
+        );
+        assert_eq!(ReplayMode::default(), ReplayMode::CatchUp);
     }
 
     #[test]
@@ -906,6 +1040,7 @@ mod tests {
     fn null_mode_plans_null_and_records_the_batch() {
         let dir = temp_dir();
         let hub = ReplayHub::open(&dir, 1_000);
+        hub.set_mode(ReplayMode::Null);
         let plan = hub.begin(5_000, Some((100, "u9".into())), None);
         assert_eq!(
             plan,

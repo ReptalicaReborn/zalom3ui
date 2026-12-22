@@ -47,7 +47,8 @@ import kotlinx.coroutines.launch
 
 /** The replay-request modes the experiment can run (see docs/replay-test.md), as the server names them. */
 private val REPLAY_MODES = listOf(
-    Triple("null", "null (default)", "Ask Zalo for old messages the way the app always has. Used first."),
+    Triple("catch_up", "catch up (default)", "Ask on from the last message Zalo replayed until there are no more."),
+    Triple("null", "null", "Ask once, from the oldest message Zalo keeps. Misses recent messages when there are more than 50."),
     Triple("newest", "newest", "Ask for messages after the newest one stored, per chat kind."),
     Triple("page", "page", "Ask like null, then keep paging back (up to 5 requests) while a batch looks full and has no overlap."),
 )

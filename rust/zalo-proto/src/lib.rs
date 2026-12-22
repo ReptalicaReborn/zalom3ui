@@ -36,6 +36,7 @@ pub use listener::{
     decode_frame_header, dispatch_frame, dispatch_frame_traced, encode_frame, CloseReason, ListenerHandle, ZaloListener,
 };
 pub use login::{login_cookie, login_cookie_with_http, login_qr, DEFAULT_USER_AGENT};
+pub use types::ReplayPage;
 pub use types::{
     AddPollOptionsInput, AvatarSize, CreateGroupOptions, CreatePollInput, Credentials,
     DeleteMessageTarget, DestType, FileDonePayload, ForwardMessagePayload, ForwardReference,

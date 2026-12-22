@@ -119,8 +119,10 @@ detector is `extract_otp_code` in `store.rs`, mirrored by `extractOtpCode` in `u
   replay, every batch Zalo sent back (count, oldest and newest time and id, how many were already stored), and a
   verdict per kind: `covered` (the replay reaches back to what we had, so no gap), `possible_gap` (a full batch that
   doesn't reach back), `nothing_missed` or `unknown`. `GET /api/debug/replay-log` shows the last 50. No message text.
-- **Replay mode** (`PUT /api/debug/replay-mode`), for the replay test: `null` asks once with `lastId: null` (what Zalo
-  Web is assumed to do, and the default); `newest` sends the newest stored message id as `lastId`; `page` asks again
+- **Replay mode** (`PUT /api/debug/replay-mode`), for the replay test. Zalo keeps about a week and answers with the *oldest* 50
+  messages after `lastId`, plus a `more` flag. `catch_up` (the default) keeps the last replayed id per kind in
+  `replay-cursor.json` and asks on from it until `more` is 0; the cursor is saved after the messages are on disk, and
+  live messages never move it. `null` asks once with `lastId: null`; `newest` sends the newest stored message id as `lastId`; `page` asks again
   with the oldest id of a full batch that doesn't overlap, up to 5 times.
 - **Drops.** If the socket closes unexpectedly, the session reconnects with one tracked task: 5 s, doubling up to
   5 minutes, with a little jitter, reset after a successful connect. `POST /api/retry` (sent by the app when the network
@@ -193,6 +195,7 @@ Everything is in the app's private storage under `files/zalo/` (on a server: `DA
 | `messages/meta.json` | The chat list: names, avatars, pinned, muted, unread marks, read positions |
 | `messages/threads/<hex>.json` | One file per chat, named by the hex of `kind:id` (e.g. `user:100`); the last 500 messages, up to 2,000 with history synced from the phone |
 | `call-trace.jsonl` | A redacted log of call signalling, for *Settings → Developer → Share call log* |
+| `replay-cursor.json` | The last id Zalo replayed, for 1:1 chats and for groups |
 | `replay-log.json`, `replay-mode.json`, `listener-state.json` | The last 50 replay reports, the replay mode, and when the listener was last connected |
 | `socket-log.jsonl` | The last 500 WebSocket frames, structure only (no message text) |
 | `server.log`, `startup.log` | The core's log (rotated) and the app's startup steps, for *Share log* |

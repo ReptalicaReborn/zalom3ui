@@ -59,7 +59,14 @@ const MAX_GROUP_HISTORY_FETCHED: usize = 2_000;
 const MAX_MESSAGE_BATCH: usize = 200;
 const SEEN_RECEIPT_LIMIT: usize = 50;
 const RESUME_RETRY_MIN_MS: u64 = 5_000;
-const RESUME_RETRY_MAX_MS: u64 = 60_000;
+/// Android wakes the loop itself when the network returns ([`ZaloSession::retry_now`]), so it can wait
+/// longer to save battery. Nothing does that on a computer: retry often enough to not look stuck.
+const RESUME_RETRY_MAX_MS: u64 = if cfg!(target_os = "android") { 60_000 } else { 10_000 };
+/// The longest one saved-session login may take. The HTTP client only limits connecting, so on a
+/// stalled network a request could otherwise wait forever and block every later retry.
+const LOGIN_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The longest the login waits for our own name and picture before going on without them.
+const ACCOUNT_INFO_TIMEOUT: Duration = Duration::from_secs(10);
 const RECONNECT_MIN_MS: u64 = 5_000;
 const RECONNECT_MAX_MS: u64 = 5 * 60_000;
 const SESSION_EXPIRED: &str = "Your Zalo session has ended. Log in again with the QR code.";
@@ -608,7 +615,7 @@ impl ZaloSession {
     // ---- Lifecycle: start / resume / QR login / retry / reconnect / logout / shutdown ----
 
     /// Attempts to resume from saved `<data_dir>/credentials.json` with offline-resilient backoff
-    /// (`5s -> 10s -> 20s -> 40s -> 60s`). If no credentials exist, stays `logged_out`.
+    /// (`5s -> 10s`, on Android up to `60s`). If no credentials exist, stays `logged_out`.
     ///
     /// The status goes to `logging_in` with `resuming: true` before this returns and stays there
     /// (retry waits included) until the saved session is logged in, rejected (`logged_out` with
@@ -656,6 +663,14 @@ impl ZaloSession {
         }
     }
 
+    /// Logs in with the saved credentials, giving up after [`LOGIN_ATTEMPT_TIMEOUT`] (a transient
+    /// error, never a rejected session).
+    async fn login_saved(&self, creds: Credentials) -> zalo_proto::Result<Arc<dyn ZaloApi>> {
+        tokio::time::timeout(LOGIN_ATTEMPT_TIMEOUT, self.login.login_cookie(creds))
+            .await
+            .unwrap_or_else(|_| Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into()))
+    }
+
     async fn resume_loop(self: &Arc<Self>, creds: Credentials, generation: u64) {
         let mut delay_ms = RESUME_RETRY_MIN_MS;
         loop {
@@ -670,7 +685,7 @@ impl ZaloSession {
                 st.retrying = false;
             });
 
-            match self.login.login_cookie(creds.clone()).await {
+            match self.login_saved(creds.clone()).await {
                 Ok(client) => {
                     if self.is_generation(generation) {
                         self.on_logged_in(client, generation).await;
@@ -948,6 +963,7 @@ impl ZaloSession {
         self.reconnect_wake.notify_waiters();
         self.store.set_own_id(None);
         self.store.clear();
+        self.replay.clear_cursor();
         let call_trace = self.call_trace.clone();
         let creds_file = self.credentials_file.clone();
         let store = self.store.clone();
@@ -1133,7 +1149,7 @@ impl ZaloSession {
 
         let mut own_name: Option<String> = None;
         let mut own_avatar: Option<String> = None;
-        if let Ok(acc) = client.fetch_account_info().await {
+        if let Ok(Ok(acc)) = tokio::time::timeout(ACCOUNT_INFO_TIMEOUT, client.fetch_account_info()).await {
             let profile = acc.get("profile").unwrap_or(&acc);
             own_name = non_empty_str(profile.get("displayName"))
                 .or_else(|| non_empty_str(profile.get("zaloName")));
@@ -1230,6 +1246,19 @@ impl ZaloSession {
         Ok(())
     }
 
+    /// Saves how far the replay got, after the messages it covers are on disk.
+    fn save_replay_cursor(self: &Arc<Self>) {
+        let session = Arc::clone(self);
+        let cursor = self.replay.cursor();
+        tokio::task::spawn_blocking(move || {
+            session.store.flush();
+            // Unchanged unless a logout cleared it (or a later batch, which saves its own) meanwhile.
+            if session.replay.cursor() == cursor {
+                session.replay.save_cursor(&cursor);
+            }
+        });
+    }
+
     async fn handle_ws_event(
         self: &Arc<Self>,
         event: WsEvent,
@@ -1243,7 +1272,7 @@ impl ZaloSession {
             if is_empty_message_frame(&report) && self.try_start_poke_pull(now) {
                 // The replay reply is history; let recent messages in it notify for a minute.
                 self.set_notify_window_at(now, POKE_NOTIFY_TTL_MS, now);
-                handle.request_old_messages(ThreadType::User, None);
+                handle.request_old_messages(ThreadType::User, self.replay.last_id(ThreadKind::User));
                 report.note = Some(POKE_PULL_NOTE);
             }
             self.socket_log.record(report);
@@ -1285,16 +1314,31 @@ impl ZaloSession {
             WsEvent::OldMessages {
                 thread_type,
                 messages,
+                page,
             } if thread_type == ThreadType::User && self.take_poke_reply(now_ms()) => {
                 // The answer to an ask after an empty 501: stored as history (it may notify while
                 // the notify window is open), and kept out of the connect's replay report.
                 self.ingest_batch(messages, true, generation, |_| {});
+                match self.replay.advance(ThreadKind::User, &page) {
+                    Some(last_id) => {
+                        if let Ok(mut s) = self.inner.write() {
+                            s.poke_pull_at = now_ms();
+                            s.poke_pull_pending = true;
+                        }
+                        handle.request_old_messages(ThreadType::User, Some(last_id));
+                    }
+                    None => self.save_replay_cursor(),
+                }
             }
             WsEvent::OldMessages {
                 thread_type,
                 messages,
+                page,
             } => {
-                let mut stats = BatchStats::default();
+                let mut stats = BatchStats {
+                    page,
+                    ..Default::default()
+                };
                 self.ingest_batch(messages, true, generation, |ingested| match ingested {
                     Ingested::Message {
                         ts,
@@ -1306,6 +1350,8 @@ impl ZaloSession {
                 let kind = from_thread_type(thread_type);
                 if let Some(last_id) = self.replay.record_batch(now_ms(), kind, stats) {
                     handle.request_old_messages(thread_type, Some(last_id));
+                } else {
+                    self.save_replay_cursor();
                 }
             }
             WsEvent::OldPageMessages(msgs) => {
@@ -1522,7 +1568,7 @@ impl ZaloSession {
         let Some(creds) = self.read_credentials() else {
             return SessionCheck::Unknown;
         };
-        match self.login.login_cookie(creds).await {
+        match self.login_saved(creds).await {
             Ok(_) => SessionCheck::Valid,
             Err(err) if is_session_rejected(&err) => {
                 warn!("Zalo rejected the saved session: {err}");

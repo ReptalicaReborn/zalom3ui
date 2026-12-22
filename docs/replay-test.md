@@ -1,5 +1,10 @@
 # Replay test
 
+> **Result (2026-12-22).** Zalo keeps about a week of messages and answers with the *oldest* 50 after `lastId`, plus a
+> `more` flag. `null` therefore returned week-old messages and missed recent ones; asking from a known id returned
+> exactly what came after it. The default is now `catch_up`: from the last replayed id forward until `more` is 0. The
+> `covered` verdicts of `null` mode are not proof that nothing was missed. The rest of this page is the original plan.
+
 Zalo Web has no history endpoint for 1:1 chats. Each time Zalỏ connects, it asks Zalo to replay the messages it missed. We do not know how much Zalo replays after a long time offline. We also do not know what the `lastId` field does.
 
 This test finds out. The answer decides whether "Stay connected → While open" is safe as the default.

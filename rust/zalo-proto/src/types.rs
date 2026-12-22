@@ -156,6 +156,20 @@ pub struct RawWsMessage {
     pub data: Value,
 }
 
+/// Where a replay batch ends, so the next one can be asked for.
+///
+/// Zalo keeps about a week of messages per kind and answers `cmd=510/511` with the *oldest* 50
+/// whose id is greater than `lastId` (`null`: from the start of what it keeps).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplayPage {
+    /// Items in `msgs` / `groupMsgs`, recalls and dropped items included (`pageMsgs` are not).
+    pub count: usize,
+    /// The greatest message id among them: the `lastId` of the next request.
+    pub cursor: Option<String>,
+    /// Zalo's `more` flag: there are messages after this batch. `None` when the reply has no flag.
+    pub more: Option<bool>,
+}
+
 /// Events emitted by [`crate::listener::ZaloListener`].
 #[derive(Debug, Clone)]
 pub enum WsEvent {
@@ -165,6 +179,7 @@ pub enum WsEvent {
     OldMessages {
         thread_type: ThreadType,
         messages: Vec<RawWsMessage>,
+        page: ReplayPage,
     },
     /// `pageMsgs` (OA / ZNS / OTP) that arrived on a 510 history frame with a subCmd other than 1.
     /// Replayed history like [`WsEvent::OldMessages`], but outside the paged replay.
