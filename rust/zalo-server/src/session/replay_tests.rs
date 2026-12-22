@@ -24,6 +24,20 @@ fn old_batch(thread_type: ThreadType, raws: Vec<RawWsMessage>) -> WsEvent {
     WsEvent::OldMessages {
         thread_type,
         messages: raws,
+        page: Default::default(),
+    }
+}
+
+/// A replay batch as Zalo sends it: oldest first, ending at its last id, with the `more` flag.
+fn zalo_page(thread_type: ThreadType, raws: Vec<RawWsMessage>, last: &str, more: bool) -> WsEvent {
+    WsEvent::OldMessages {
+        thread_type,
+        page: zalo_proto::ReplayPage {
+            count: raws.len(),
+            cursor: (!last.is_empty()).then(|| last.to_string()),
+            more: Some(more),
+        },
+        messages: raws,
     }
 }
 
@@ -56,6 +70,7 @@ fn last_report(r: &super::test_support::Rig) -> crate::replay::ReplayReport {
 #[tokio::test(start_paused = true)]
 async fn connect_writes_a_report_with_what_we_had_and_what_came_back() {
     let r = listening();
+    r.session.replay().set_mode(ReplayMode::Null);
     r.ingest(incoming("10", 1_000, json!({}), false)).await;
     r.ingest(incoming("g5", 5_000, json!({}), true)).await;
 
@@ -66,7 +81,7 @@ async fn connect_writes_a_report_with_what_we_had_and_what_came_back() {
             "request_old_messages:user:null",
             "request_old_messages:group:null"
         ],
-        "null mode is today's behavior"
+        "null mode asks once, from the start"
     );
     let rep = last_report(&r);
     assert_eq!(rep.mode, ReplayMode::Null);
@@ -202,6 +217,65 @@ async fn each_connect_gets_its_own_report_and_offline_time_survives_process_deat
 // ---- modes ----
 
 #[tokio::test(start_paused = true)]
+async fn catch_up_pages_forward_to_the_end_and_the_next_connect_goes_on_from_there() {
+    let r = listening();
+    // A live message newer than what was missed must not hide the gap before it.
+    r.ingest(incoming("900", 900, json!({}), false)).await;
+    emit(&r, WsEvent::Connected).await;
+    emit(&r, zalo_page(ThreadType::User, user_msgs(100, 50), "149", true)).await;
+    assert_eq!(requests(&r).last().unwrap(), "request_old_messages:user:149");
+    assert_eq!(last_report(&r).user.verdict, Verdict::PossibleGap);
+    r.session.replay().flush().await;
+    assert!(!r.dir.join("replay-cursor.json").exists(), "not saved halfway");
+
+    emit(&r, zalo_page(ThreadType::User, user_msgs(150, 7), "156", false)).await;
+    let user = |r: &super::test_support::Rig| {
+        requests(r).into_iter().filter(|l| l.contains(":user:")).collect::<Vec<_>>()
+    };
+    assert_eq!(user(&r).len(), 2, "more=0: caught up");
+    assert_eq!(last_report(&r).user.verdict, Verdict::Covered);
+
+    emit(&r, WsEvent::Connected).await;
+    assert_eq!(user(&r).last().unwrap(), "request_old_messages:user:156");
+    // Nothing new keeps the cursor.
+    emit(&r, zalo_page(ThreadType::User, vec![], "", false)).await;
+    assert_eq!(last_report(&r).user.verdict, Verdict::NothingMissed);
+    assert_eq!(r.session.replay().last_id(ThreadKind::User).as_deref(), Some("156"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn catch_up_stops_when_zalo_repeats_itself_and_starts_over_after_an_error_reply() {
+    let r = listening();
+    emit(&r, WsEvent::Connected).await;
+    emit(&r, zalo_page(ThreadType::User, user_msgs(100, 50), "149", true)).await;
+    emit(&r, zalo_page(ThreadType::User, user_msgs(100, 50), "149", true)).await;
+    assert_eq!(requests(&r).len(), 3, "no endless loop");
+    // No items and no flag: not a normal reply.
+    emit(&r, old_batch(ThreadType::User, vec![])).await;
+    assert_eq!(r.session.replay().last_id(ThreadKind::User), None);
+}
+
+#[tokio::test]
+async fn the_cursor_survives_a_restart_and_is_forgotten_on_logout() {
+    let r = listening();
+    emit(&r, WsEvent::Connected).await;
+    emit(&r, zalo_page(ThreadType::Group, vec![], "777", false)).await;
+    let file = r.dir.join("replay-cursor.json");
+    for _ in 0..200 {
+        if file.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let reopened = crate::replay::ReplayHub::open(&r.dir, 0);
+    assert_eq!(reopened.last_id(ThreadKind::Group).as_deref(), Some("777"));
+    r.session.logout().await;
+    r.session.replay().flush().await;
+    let reopened = crate::replay::ReplayHub::open(&r.dir, 0);
+    assert_eq!(reopened.last_id(ThreadKind::Group), None);
+}
+
+#[tokio::test(start_paused = true)]
 async fn newest_mode_sends_the_newest_stored_id_of_each_kind() {
     let r = listening();
     r.session.replay().set_mode(ReplayMode::Newest);
@@ -279,6 +353,7 @@ async fn page_mode_gives_up_after_five_requests() {
 #[tokio::test(start_paused = true)]
 async fn null_mode_never_pages() {
     let r = listening();
+    r.session.replay().set_mode(ReplayMode::Null);
     r.ingest(incoming("1", 1_000, json!({}), false)).await;
     emit(&r, WsEvent::Connected).await;
     emit(&r, old_batch(ThreadType::User, user_msgs(5_000, 20))).await;

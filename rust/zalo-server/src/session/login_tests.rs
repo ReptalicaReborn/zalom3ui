@@ -313,6 +313,31 @@ async fn resuming_lasts_through_offline_retries_and_ends_when_the_session_signs_
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_login_that_never_answers_is_given_up_and_retried_without_help() {
+    let api = FakeZaloApi::new("me");
+    let (session, login, dir) = session_with(
+        vec![
+            LoginStep::cookie(|_| Box::pin(std::future::pending())),
+            LoginStep::cookie_ok(api.clone()),
+        ],
+        true,
+    );
+    session.start();
+    settle().await;
+    assert_eq!(login.attempts(), 1);
+    tokio::time::advance(LOGIN_ATTEMPT_TIMEOUT).await;
+    settle().await;
+    let s = session.get_status();
+    assert!(s.retrying && s.resuming, "a stall is not a logout: {s:?}");
+    assert!(s.error.unwrap().contains("timed out"));
+    tokio::time::advance(Duration::from_millis(RESUME_RETRY_MIN_MS)).await;
+    settle().await;
+    assert_eq!(login.attempts(), 2);
+    assert_eq!(session.get_status().state, SessionState::Ready);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[tokio::test]
 async fn a_rejected_saved_session_stops_resuming_and_keeps_the_expiry_error() {
     let (session, _login, dir) = session_with(vec![LoginStep::cookie_error(rejected_session)], true);

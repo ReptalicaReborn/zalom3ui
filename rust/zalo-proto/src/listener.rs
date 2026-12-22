@@ -21,7 +21,7 @@ use crate::crypto::{
 use crate::error::{ProtoError, Result};
 use crate::framelog::{FrameReport, ItemReport, MAX_ITEMS};
 use crate::http::ZaloHttp;
-use crate::types::{FileDonePayload, RawWsMessage, ThreadType, WsEvent, ZaloContext};
+use crate::types::{FileDonePayload, RawWsMessage, ReplayPage, ThreadType, WsEvent, ZaloContext};
 
 static RUSTLS_INIT: Once = Once::new();
 
@@ -722,6 +722,7 @@ fn dispatch_body(
                 events.push(WsEvent::OldMessages {
                     thread_type: ThreadType::User,
                     messages: got.msgs,
+                    page: replay_page(inner, "msgs"),
                 });
             }
             Err(e) => events.push(WsEvent::Error(e.to_string())),
@@ -747,6 +748,7 @@ fn dispatch_body(
                 events.push(WsEvent::OldMessages {
                     thread_type: ThreadType::Group,
                     messages: got.msgs,
+                    page: replay_page(inner, "groupMsgs"),
                 });
             }
             Err(e) => events.push(WsEvent::Error(e.to_string())),
@@ -1095,6 +1097,35 @@ fn unwrap_data(v: &Value) -> &Value {
 struct ListCtx<'a> {
     own_id: &'a str,
     self_listen: bool,
+}
+
+/// Whether message id `a` comes after `b`. Ids are decimal numbers, compared without parsing.
+pub fn msg_id_after(a: &str, b: &str) -> bool {
+    (a.len(), a) > (b.len(), b)
+}
+
+/// Reads where a 510/511 reply ends from the raw items of `inner[name]`.
+fn replay_page(inner: &Value, name: &str) -> ReplayPage {
+    let list = inner.get(name).and_then(Value::as_array);
+    let mut cursor: Option<String> = None;
+    for item in list.into_iter().flatten() {
+        let id = item.get("msgId").map(json_as_string).unwrap_or_default();
+        let numeric = id.bytes().all(|b| b.is_ascii_digit()) && !id.is_empty() && id != "0";
+        if numeric && cursor.as_deref().is_none_or(|c| msg_id_after(&id, c)) {
+            cursor = Some(id);
+        }
+    }
+    let more = inner.get("more").and_then(|v| match v {
+        Value::Bool(b) => Some(*b),
+        Value::Number(n) => n.as_i64().map(|n| n != 0),
+        Value::String(s) => s.parse::<i64>().ok().map(|n| n != 0),
+        _ => None,
+    });
+    ReplayPage {
+        count: list.map_or(0, Vec::len),
+        cursor,
+        more,
+    }
 }
 
 /// How an array of message items is read.
@@ -1634,6 +1665,25 @@ mod tests {
         let frame = plain_frame(501, 3, json!({ "data": { "msgs": [] } }));
         let events = dispatch_frame(&frame, &mut ck, &ctx, true);
         assert!(matches!(events[0], WsEvent::RawFrame { cmd: 501, sub_cmd: 3, .. }));
+    }
+
+    #[test]
+    fn a_replay_page_ends_at_the_greatest_id_and_carries_the_more_flag() {
+        let inner = json!({
+            "more": 1,
+            "groupMsgs": [
+                { "msgId": "8590311610592" },
+                { "msgId": 8590311610599i64, "msgType": "chat.undo" },
+                { "msgId": "999" },
+                { "msgId": "not-a-number" },
+            ],
+        });
+        assert_eq!(
+            replay_page(&inner, "groupMsgs"),
+            ReplayPage { count: 4, cursor: Some("8590311610599".into()), more: Some(true) }
+        );
+        assert_eq!(replay_page(&json!({ "more": 0, "msgs": [] }), "msgs").more, Some(false));
+        assert_eq!(replay_page(&json!({}), "msgs"), ReplayPage::default());
     }
 
     #[test]

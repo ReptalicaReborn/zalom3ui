@@ -953,6 +953,7 @@ async fn a_long_replay_is_split_into_batches_and_none_is_lost() {
         .testing_dispatch(WsEvent::OldMessages {
             thread_type: ThreadType::User,
             messages: raws,
+            page: Default::default(),
         })
         .await;
     let events = r.drain_events();

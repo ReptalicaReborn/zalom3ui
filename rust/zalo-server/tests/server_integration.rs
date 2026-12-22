@@ -399,7 +399,7 @@ async fn replay_debug_listener_pause_and_notify_window_endpoints() {
         .json()
         .await
         .unwrap();
-    assert_eq!(mode, json!({ "mode": "null" }));
+    assert_eq!(mode, json!({ "mode": "catch_up" }));
     let resp = client
         .put(url("/api/debug/replay-mode"))
         .header(AUTHORIZATION, &bearer)
