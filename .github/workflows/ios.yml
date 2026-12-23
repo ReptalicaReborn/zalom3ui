@@ -23,7 +23,7 @@ on:
         description: Simulator
         default: iPhone 17 Pro
       ios:
-        description: Its iOS version, like 18.6 (empty takes the newest)
+        description: Its iOS version, like 18.6 (empty takes the newest; one that isn't there is downloaded)
 
 jobs:
   ipa:
@@ -84,6 +84,10 @@ jobs:
       # There is one of each name for every iOS version.
       - name: Choose the simulator
         run: |
+          if [ -n "$IOS" ] && ! xcrun simctl list runtimes | grep -qF "iOS $IOS "; then
+            xcodebuild -downloadPlatform iOS -buildVersion "$IOS" | tail -1
+            xcrun simctl create "$NAME" "$NAME" "iOS $IOS"
+          fi
           DEVICE=$(xcrun simctl list devices available --json | jq -r --arg name "$NAME" --arg ios "$IOS" '
             [.devices | to_entries[] | [.key | scan("[0-9]+")] as $os | .value[]
               | select(.name == $name and ($ios == "" or $ios == ($os | join(".")))) | {id: .udid, os: ($os | map(tonumber))}]
