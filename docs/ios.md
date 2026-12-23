@@ -68,5 +68,6 @@ Capabilities* and run. The build phase *Build the Rust core* (`ios/Scripts/build
 phone or the simulator.
 
 The [iOS workflow](../.github/workflows/ios.yml) does the same on GitHub's Macs, so no Mac is needed: it runs the unit
-tests (`ios/ZalooTests`) and uses the app in the simulator (`ios/ZalooUITests`), then packs the IPA. Its artifact
-`zaloo-screens` holds a picture of every screen, a video of the whole test and the app's log.
+tests (`ios/ZalooTests`) and uses the app in the simulator (`ios/ZalooUITests`), and it packs the IPA. Its artifact
+`zaloo-screens` holds a picture of every screen, a video of the whole test and the logs. To try another iPhone or iOS
+version, start it by hand: **Actions → iOS → Run workflow**.

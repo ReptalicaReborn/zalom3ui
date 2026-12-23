@@ -98,6 +98,7 @@ struct AttachmentCard: View {
     var isMine: Bool
 
     @Environment(\.openURL) private var openURL
+    @State private var failed = false
     @State private var isOpening = false
 
     var body: some View {
@@ -107,7 +108,10 @@ struct AttachmentCard: View {
         case "link", "embed":
             linkCard
         case "file":
-            row("doc.fill", attachment.title ?? "File", fileDetails, isBusy: isOpening) { download() }
+            row(
+                failed ? "exclamationmark.triangle.fill" : "doc.fill", attachment.title ?? "File",
+                fileDetails.map { failed ? "Couldn't load the file" : $0 }, isBusy: isOpening
+            ) { download() }
         case "location":
             row("mappin.and.ellipse", attachment.title ?? "Location", attachment.description) { open(attachment.link) }
         case "contact":
@@ -216,7 +220,9 @@ struct AttachmentCard: View {
         guard let url = attachment.mediaURL, !isOpening else { return }
         isOpening = true
         Task {
-            if let file = try? await MediaStore.shared.file(url, name: attachment.title?.nonBlank ?? "File") { openFile(file) }
+            let file = try? await MediaStore.shared.file(url, name: attachment.title?.nonBlank ?? "File")
+            if let file { openFile(file) }
+            failed = file == nil
             isOpening = false
         }
     }
