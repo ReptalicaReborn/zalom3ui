@@ -65,7 +65,7 @@ final class ScreensTests: XCTestCase {
         shoot("search")
         hit.tap()
         XCTAssertTrue(message("Cậu đến Đà Nẵng chưa?").waitForExistence(timeout: patience))
-        eventually { self.message("Cậu đến Đà Nẵng chưa?").isHittable }
+        eventually { self.isReadable(self.message("Cậu đến Đà Nẵng chưa?")) }
         shoot("search-hit")
     }
 
@@ -73,25 +73,24 @@ final class ScreensTests: XCTestCase {
         openSample()
         open("Minh Anh")
         XCTAssertTrue(message("Gửi thêm ảnh cho mình xem với nhé!").waitForExistence(timeout: patience))
-        eventually { self.message("Gửi thêm ảnh cho mình xem với nhé!").isHittable }
+        eventually { self.isReadable(self.message("Gửi thêm ảnh cho mình xem với nhé!")) }
         shoot("chat")
 
         let field = element("message-field")
         field.tap()
         field.typeText("Ok! Tối nay mình gửi nhé")
         // The messages move up with the keyboard.
-        let newest = message("Gửi thêm ảnh cho mình xem với nhé!")
-        eventually { newest.isHittable && newest.frame.maxY < field.frame.minY }
+        eventually { self.isReadable(self.message("Gửi thêm ảnh cho mình xem với nhé!")) }
         shoot("chat-writing")
         tap("Send")
         // Minh Anh types from 2 to 4 seconds later. A slow Mac is too slow to look for that; the unit tests do.
         Thread.sleep(forTimeInterval: 2.4)
         save("chat-typing")
         XCTAssertTrue(message("Ok! Tối nay mình gửi nhé").waitForExistence(timeout: patience))
-        eventually { self.message("Ok! Tối nay mình gửi nhé").isHittable }
+        eventually { self.isReadable(self.message("Ok! Tối nay mình gửi nhé")) }
         let reply = message("Tuyệt quá 🎉")
         XCTAssertTrue(reply.waitForExistence(timeout: patience))
-        eventually { reply.isHittable }
+        eventually { self.isReadable(reply) }
         shoot("chat-reply")
 
         reply.press(forDuration: 1.2)
@@ -121,7 +120,7 @@ final class ScreensTests: XCTestCase {
         shoot("chat-oldest")
         XCTAssertTrue(app.buttons["Newest message"].isHittable)
         tap("Newest message")
-        eventually { self.message("Gửi thêm ảnh cho mình xem với nhé!").isHittable }
+        eventually { self.isReadable(self.message("Gửi thêm ảnh cho mình xem với nhé!")) }
     }
 
     func testCards() {
@@ -244,6 +243,15 @@ final class ScreensTests: XCTestCase {
     /// The bubble with this text.
     private func message(_ text: String) -> XCUIElement {
         app.staticTexts.matching(NSPredicate(format: "label == %@", text)).firstMatch
+    }
+
+    /// Whether nothing covers a message: it is between the header and the message field. (`isHittable` would end the test
+    /// when the message is just moving.)
+    private func isReadable(_ message: XCUIElement) -> Bool {
+        let field = element("message-field")
+        guard message.exists, field.exists else { return false }
+        let frame = message.frame
+        return frame.minY > 90 && frame.maxY < field.frame.minY
     }
 
     private func eventually(_ condition: @escaping () -> Bool, line: UInt = #line) {

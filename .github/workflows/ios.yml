@@ -25,7 +25,7 @@ on:
       ios:
         description: Its iOS version, like 18.6 (empty takes the newest; one that isn't there is downloaded)
       test:
-        description: Only this UI test, like testPhoto, with a record of what the app was doing (empty runs them all)
+        description: Only this one, like ZalooUITests/ScreensTests/testPhoto, with a record of what the app is doing (empty runs them all)
 
 jobs:
   ipa:
@@ -132,23 +132,24 @@ jobs:
           # The login test accepts a code as well as the reason why there is none.
           curl -sS -m 20 -o /dev/null -w 'Zalo answers this Mac with %{http_code}\n' https://id.zalo.me/ || true
           xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
-          xcrun simctl spawn "$DEVICE" log stream --style compact \
-            --predicate 'process == "Zaloo" && subsystem != "com.apple.dt.xctest"' > screens/app.log &
           xcrun simctl io "$DEVICE" recordVideo --codec h264 --force screens/ui-tests.mp4 &
           recorder=$!
           # What uses the processor, and where the app is.
-          [ -z "$TEST" ] || while sleep 5; do
-            { date +%T; sysctl -n vm.swapusage; top -l 2 -n 12 -o cpu -stats pid,command,cpu,mem,time | tail -13; } >> screens/load.log
+          [ -z "$TEST" ] || while sleep 2; do
+            { date +%T; ps -Aro pid,pcpu,time,comm | sed -n 1,9p; } >> screens/load.log
             for app in $(pgrep -x Zaloo); do sample "$app" 1 -file "screens/sample-$(date +%H%M%S).txt" > /dev/null || true; done
           done &
           result=0
           xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo \
-            -only-testing "ZalooUITests${TEST:+/ScreensTests/$TEST}" \
+            -only-testing "${TEST:-ZalooUITests}" \
             -destination "id=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO -collect-test-diagnostics never |
             tee screens/ui-tests.log | xcbeautify --renderer github-actions || result=$?
           kill -INT "$recorder" && wait "$recorder" || true
           cp "$(xcrun simctl get_app_container "$DEVICE" com.zalom3ui.app data)/Library/Application Support/Zaloo/zaloo.log" \
             screens/core.log || true
+          # Only now: these Macs are too slow to write it down all the time.
+          [ "$result" = 0 ] || xcrun simctl spawn "$DEVICE" log show --style compact --last 40m \
+            --predicate 'process == "Zaloo" && subsystem != "com.apple.dt.xctest"' > screens/app.log || true
           exit "$result"
       - uses: actions/upload-artifact@v4
         if: always()

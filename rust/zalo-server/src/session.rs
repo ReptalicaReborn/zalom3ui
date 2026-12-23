@@ -887,11 +887,13 @@ impl ZaloSession {
                 }
                 Err(e) => {
                     if session.is_generation(generation) {
+                        let reason = describe_proto_error(&e);
+                        warn!("QR login failed: {reason}");
                         session.patch_status(|st| {
                             st.state = SessionState::LoggedOut;
                             st.qr_image = None;
                             st.scanned_by = None;
-                            st.error = Some(describe_proto_error(&e));
+                            st.error = Some(reason);
                         });
                     }
                 }

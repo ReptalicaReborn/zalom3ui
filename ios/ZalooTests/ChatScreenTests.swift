@@ -1,0 +1,70 @@
+import SwiftUI
+import XCTest
+@testable import Zaloo
+
+/// The chats on a real screen, opened from the chat list.
+@MainActor
+final class ChatScreenTests: XCTestCase {
+    /// Whatever happens while a chat slides in, the app has to go on answering.
+    func testTheAppNeverHangsWhileChatsOpenAndClose() async throws {
+        let app = AppModel(core: SampleCore(), isSample: true)
+        start(app)
+        await eventually("the sample chats") { app.screen == .chats && !app.threads.isEmpty }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: ChatListScreen(app: app) {})
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        let watch = HangWatch()
+        var waits: [Double] = []
+        for round in 1...6 {
+            for thread in app.threads {
+                watch.reset()
+                app.path = [ChatRoute(ref: thread.ref)]
+                // At another moment of the animation each time.
+                try await Task.sleep(for: .milliseconds(150 * round))
+                await eventually("\(thread.name) is on screen") { window.messageTable?.table.visibleCells.isEmpty == false }
+                app.path = []
+                await eventually("the chat list is back") { window.messageTable == nil }
+                waits.append(watch.longest)
+                XCTAssertLessThan(watch.longest, 5, "\(thread.name), round \(round)")
+            }
+        }
+        print("Longest waits in seconds:", waits.map { String(format: "%.1f", $0) }.joined(separator: " "))
+    }
+}
+
+/// Asks the main thread for an answer all the time and keeps the longest wait.
+private final class HangWatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = Date()
+    private var worst = 0.0
+    private let timer = DispatchSource.makeTimerSource(queue: .main)
+
+    init() {
+        timer.schedule(deadline: .now(), repeating: 0.05)
+        timer.setEventHandler { [weak self] in self?.answer() }
+        timer.resume()
+    }
+
+    deinit { timer.cancel() }
+
+    /// In seconds.
+    var longest: Double { lock.withLock { max(worst, Date().timeIntervalSince(last)) } }
+
+    func reset() { lock.withLock { (last, worst) = (Date(), 0) } }
+
+    private func answer() {
+        lock.withLock {
+            worst = max(worst, Date().timeIntervalSince(last))
+            last = Date()
+        }
+    }
+}
+
+private extension UIView {
+    var messageTable: MessageTableView? {
+        self as? MessageTableView ?? subviews.lazy.compactMap(\.messageTable).first
+    }
+}
