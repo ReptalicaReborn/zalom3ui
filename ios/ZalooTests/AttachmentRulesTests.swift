@@ -65,4 +65,12 @@ final class AttachmentRulesTests: XCTestCase {
         XCTAssertEqual(message.mentions, [])
         XCTAssertNil(message.quote)
     }
+
+    /// Or one odd message would keep its whole chat from loading.
+    func testAnUnreadableAttachmentLeavesTheMessage() throws {
+        let json = #"{"id":"1","threadId":"2","threadKind":"user","ts":5,"text":"x","attachment":{"kind":"file","size":18446744073709551615}}"#
+        let message = try JSONDecoder().decode(ChatMessage.self, from: Data(json.utf8))
+        XCTAssertEqual(message.text, "x")
+        XCTAssertNil(message.attachment)
+    }
 }

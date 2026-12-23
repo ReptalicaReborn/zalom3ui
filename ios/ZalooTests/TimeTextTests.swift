@@ -45,6 +45,9 @@ final class TimeTextTests: XCTestCase {
         XCTAssertEqual(TimeText.duration(6_400), "0:06")
         XCTAssertEqual(TimeText.duration(245_000), "4:05")
         XCTAssertEqual(TimeText.duration(59_600), "1:00")
+        XCTAssertEqual(TimeText.duration(60_000, played: 0.5), "0:30")
+        XCTAssertEqual(TimeText.duration(60_000, played: 1), "0:00")
+        XCTAssertFalse(TimeText.duration(.max).isEmpty, "Must not crash")
     }
 
     func testFileSizes() {

@@ -27,6 +27,14 @@ extension ThreadRef {
     }
 }
 
+extension Mention {
+    /// Where it stands in `text`, or nil when it doesn't fit: the sender's app says where, so it can be anything.
+    func range(in text: String) -> Range<String.Index>? {
+        // A negative number would crash.
+        pos >= 0 && len > 0 ? Range(NSRange(location: pos, length: len), in: text) : nil
+    }
+}
+
 extension ChatMessage {
     /// Zalo's service messages (someone joined, you became friends, ...) as a short line, shown centered instead of in a
     /// bubble. Nil for a normal message.

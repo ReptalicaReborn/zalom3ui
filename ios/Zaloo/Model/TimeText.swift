@@ -40,9 +40,10 @@ struct TimeText {
         return "Active \(date.formatted(style.day().month(.abbreviated)))"
     }
 
-    /// "4:05" for a voice message, video or call.
-    static func duration(_ ms: Int) -> String {
-        let seconds = (ms + 500) / 1000
+    /// "4:05" for a voice message, video or call, without the part that was already `played` (0 to 1).
+    static func duration(_ ms: Int, played: Double = 0) -> String {
+        // The sender's app says how long it is: a huge number must not overflow.
+        let seconds = Int((Double(ms) / 1000 * (1 - played)).rounded())
         return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 

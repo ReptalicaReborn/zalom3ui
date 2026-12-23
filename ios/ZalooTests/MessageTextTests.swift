@@ -56,6 +56,19 @@ final class MessageTextTests: XCTestCase {
         XCTAssertEqual(message("Thảo Vy đã tham gia nhóm", group: true).preview, "Thảo Vy joined the group")
     }
 
+    /// The positions come from the sender's app, so they can be anything.
+    func testAMentionThatDoesntFitIsIgnored() {
+        let text = "@An chào 👋🏽 bạn"
+        func marked(_ pos: Int, _ len: Int) -> String? {
+            Mention(uid: "1", pos: pos, len: len).range(in: text).map { String(text[$0]) }
+        }
+        XCTAssertEqual(marked(0, 3), "@An")
+        XCTAssertEqual(marked(9, 4), "👋🏽", "Counted in UTF-16 units")
+        for (pos, len) in [(0, -1), (4, -2), (-1, 3), (0, 0), (5, 100), (100, 3), (.max, .max)] {
+            XCTAssertNil(marked(pos, len), "\(len) at \(pos)")
+        }
+    }
+
     func testAnUnsupportedMessageNamesItsType() {
         XCTAssertEqual(message("[Unsupported message]", type: "chat.xyz").bubbleText, "[Unsupported message · chat.xyz]")
         XCTAssertEqual(message("[Unsupported message]", type: "").bubbleText, "[Unsupported message]")

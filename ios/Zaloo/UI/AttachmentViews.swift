@@ -136,7 +136,7 @@ struct AttachmentCard: View {
         case (false, false): "phone.fill"
         }
         return row(
-            icon, attachment.title ?? (call.video ? "Video call" : "Voice call"), attachment.duration.map(TimeText.duration),
+            icon, attachment.title ?? (call.video ? "Video call" : "Voice call"), attachment.duration.map { TimeText.duration($0) },
             tint: call.missed && !isMine ? .red : nil
         )
     }
@@ -229,7 +229,6 @@ private struct VoiceMessage: View {
     var body: some View {
         let url = attachment.mediaURL
         let isCurrent = url != nil && player.url == url
-        let duration = attachment.duration ?? 0
         HStack(spacing: 10) {
             Button {
                 if let url { player.toggle(url, duration: attachment.duration) }
@@ -244,7 +243,7 @@ private struct VoiceMessage: View {
             Waveform(seed: attachment.href ?? "", progress: isCurrent ? player.progress : 0)
                 .frame(minWidth: 60, maxWidth: 120)
                 .frame(height: 24)
-            Text(verbatim: TimeText.duration(isCurrent ? Int(Double(duration) * (1 - player.progress)) : duration))
+            Text(verbatim: TimeText.duration(attachment.duration ?? 0, played: isCurrent ? player.progress : 0))
                 .font(.caption.monospacedDigit())
                 .opacity(0.75)
         }

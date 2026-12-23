@@ -5,8 +5,7 @@ extension ChatMessage {
     var richText: AttributedString {
         var rich = AttributedString.linked(bubbleText)
         for mention in mentions {
-            guard let range = Range(NSRange(location: mention.pos, length: mention.len), in: bubbleText),
-                  let marked = Range(range, in: rich) else { continue }
+            guard let range = mention.range(in: bubbleText), let marked = Range(range, in: rich) else { continue }
             rich[marked].inlinePresentationIntent = .stronglyEmphasized
         }
         // A message this app can't draw at least says what came with it.
