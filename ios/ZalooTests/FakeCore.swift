@@ -63,8 +63,11 @@ extension XCTestCase {
     /// Waits until `condition` holds; fails after 30 seconds, because the Macs that run these tests can be very slow.
     func eventually(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () async -> Bool) async {
         let deadline = Date().addingTimeInterval(30)
-        while Date() < deadline {
+        while true {
+            // Once more after the deadline: the test may have been kept waiting itself.
+            let isLate = Date() >= deadline
             if await condition() { return }
+            if isLate { break }
             try? await Task.sleep(for: .milliseconds(10))
         }
         XCTFail("Never happened: \(what)", file: file, line: line)

@@ -238,10 +238,12 @@ final class ScreensTests: XCTestCase {
     /// Tries again if nothing arrives: on a slow Mac, the simulator's keyboard can quit, and iOS then takes the cursor away.
     private func write(_ text: String, into field: XCUIElement) {
         let empty = field.value as? String
-        for _ in 1...3 {
+        for attempt in 1...3 {
             field.tap()
+            // It can also just be late. Then it mustn't arrive twice.
+            if attempt > 1, field.value as? String != empty { return }
             field.typeText(text)
-            let end = Date(timeIntervalSinceNow: 10)
+            let end = Date(timeIntervalSinceNow: patience)
             while Date() < end {
                 if field.value as? String != empty { return }
                 Thread.sleep(forTimeInterval: 0.2)

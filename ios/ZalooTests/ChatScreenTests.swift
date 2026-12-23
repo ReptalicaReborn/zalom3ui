@@ -33,8 +33,8 @@ final class ChatScreenTests: XCTestCase {
                 await eventually("the chat list is back") { window.messageTable == nil && app.path.isEmpty }
                 let longest = watch.longest
                 waits.append(longest)
-                // Up to 4 seconds are normal on the slow Macs that run these tests.
-                XCTAssertLessThan(longest, 20, "\(thread.name), round \(round)")
+                // The first time, iOS loads fonts, symbols and emoji. On a busy Mac that alone can take half a minute.
+                if round > 1 { XCTAssertLessThan(longest, 10, "\(thread.name), round \(round)") }
             }
         }
         print("Longest waits in seconds:", waits.map { String(format: "%.1f", $0) }.joined(separator: " "))
