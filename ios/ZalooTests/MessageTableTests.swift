@@ -95,6 +95,23 @@ final class MessageTableTests: XCTestCase {
         XCTAssertFalse(view.scroll(to: .message("unknown")))
     }
 
+    func testALongPressCountsOnlyOnTheBubble() throws {
+        view.menu = { _ in UIMenu() }
+        show(100...160)
+        settle()
+        let path = try XCTUnwrap(view.source.indexPath(for: "160"))
+        let row = view.table.rectForRow(at: path), bubble = try XCTUnwrap(scroll.bubbles["160"])
+        func menu(atX x: CGFloat) -> UIContextMenuConfiguration? {
+            view.tableView(view.table, contextMenuConfigurationForRowAt: path, point: CGPoint(x: x, y: row.midY))
+        }
+        let configuration = try XCTUnwrap(menu(atX: bubble.midX))
+        XCTAssertNil(menu(atX: bubble.maxX + 10), "Beside the bubble")
+
+        let preview = try XCTUnwrap(view.tableView(view.table, previewForHighlightingContextMenuWithConfiguration: configuration))
+        XCTAssertEqual(preview.parameters.visiblePath?.bounds.width ?? 0, bubble.width, accuracy: 1)
+        XCTAssertEqual(preview.target.center.y, try frame(of: "160").midY, accuracy: 1, "It lifts from where the message is")
+    }
+
     func testAMessageThatComesTwiceIsShownOnce() throws {
         view.show(rows(1...5) + rows(3...5))
         XCTAssertEqual(view.source.snapshot().numberOfItems, 5)

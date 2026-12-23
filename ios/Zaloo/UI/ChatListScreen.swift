@@ -55,11 +55,18 @@ struct ChatListScreen: View {
         Binding { muting != nil } set: { if !$0 { muting = nil } }
     }
 
-    private func link(to thread: ThreadSummary) -> some View {
-        NavigationLink(value: ChatRoute(ref: thread.ref)) {
-            ThreadRow(thread: thread, typing: app.typing[thread.ref])
+    /// Not a NavigationLink: before iOS 26, its arrow can't be hidden.
+    private func row(opening route: ChatRoute, @ViewBuilder label: () -> some View) -> some View {
+        Button {
+            // A second tap can come before the chat does.
+            if app.path.last != route { app.path.append(route) }
+        } label: {
+            label().foregroundStyle(Color.primary)
         }
-        .navigationLinkIndicatorVisibility(.hidden)
+    }
+
+    private func link(to thread: ThreadSummary) -> some View {
+        row(opening: ChatRoute(ref: thread.ref)) { ThreadRow(thread: thread, typing: app.typing[thread.ref]) }
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
         .alignmentGuide(.listRowSeparatorLeading) { _ in 66 }
         .swipeActions(edge: .leading) {
@@ -94,10 +101,7 @@ struct ChatListScreen: View {
         if !hits.isEmpty {
             Section("Messages") {
                 ForEach(hits) { hit in
-                    NavigationLink(value: ChatRoute(ref: hit.ref, place: .init(id: hit.message.id, ts: hit.message.ts))) {
-                        HitRow(hit: hit)
-                    }
-                    .navigationLinkIndicatorVisibility(.hidden)
+                    row(opening: ChatRoute(ref: hit.ref, place: .init(id: hit.message.id, ts: hit.message.ts))) { HitRow(hit: hit) }
                 }
             }
         }

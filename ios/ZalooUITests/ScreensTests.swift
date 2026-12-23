@@ -145,6 +145,12 @@ final class ScreensTests: XCTestCase {
         open("Mẹ")
         let photo = app.buttons["Photo"].firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 5))
+        photo.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Reply"].waitForExistence(timeout: 5))
+        shoot("photo-menu")
+        tap("Reply")
+        XCTAssertTrue(app.buttons["Cancel reply"].waitForExistence(timeout: 5))
+        tap("Cancel reply")
         photo.tap()
         Thread.sleep(forTimeInterval: 2)
         shoot("photo")

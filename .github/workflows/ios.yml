@@ -15,11 +15,15 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: Where to run the app (xcode-27 has iOS 27)
+        description: Mac to run the app on (macos-15-intel has iOS 18, xcode-27 has iOS 27)
         default: macos-26-intel
+      xcode:
+        description: Xcode there, like 26.3 (empty takes the default)
       device:
-        description: The simulator to run it in
+        description: Simulator
         default: iPhone 17 Pro
+      ios:
+        description: Its iOS version, like 18.6 (empty takes the newest)
 
 jobs:
   ipa:
@@ -63,24 +67,37 @@ jobs:
     runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
     env:
-      DEVICE: ${{ inputs.device || 'iPhone 17 Pro' }}
+      XCODE: ${{ inputs.xcode }}
+      NAME: ${{ inputs.device || 'iPhone 17 Pro' }}
+      IOS: ${{ inputs.ios }}
     steps:
+      - if: inputs.xcode
+        run: sudo xcode-select --switch "/Applications/Xcode_$XCODE.app"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
-      # It finishes starting while the app compiles.
-      - run: xcrun simctl boot "$DEVICE"
+          cache-on-failure: true
+      # There is one of each name for every iOS version. It finishes starting while the app compiles.
+      - name: Start the simulator
+        run: |
+          DEVICE=$(xcrun simctl list devices available --json | jq -r --arg name "$NAME" --arg ios "$IOS" '
+            [.devices | to_entries[] | [.key | scan("[0-9]+")] as $os | .value[]
+              | select(.name == $name and ($ios == "" or $ios == ($os | join(".")))) | {id: .udid, os: ($os | map(tonumber))}]
+            | max_by(.os).id')
+          xcrun simctl list devices | grep "$DEVICE"
+          echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
+          xcrun simctl boot "$DEVICE"
       - name: Build
         run: >
           xcodebuild build-for-testing -quiet -project ios/Zaloo.xcodeproj -scheme Zaloo
-          -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath build
+          -destination "id=$DEVICE" -derivedDataPath build
       - name: Unit tests
         run: |
           set -o pipefail
           xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo -only-testing ZalooTests \
-            -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO |
+            -destination "id=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO |
             xcbeautify --renderer github-actions
       - name: UI tests
         run: |
@@ -94,7 +111,7 @@ jobs:
           recorder=$!
           result=0
           xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo -only-testing ZalooUITests \
-            -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO |
+            -destination "id=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO |
             xcbeautify --renderer github-actions || result=$?
           kill -INT "$recorder" && wait "$recorder" || true
           exit "$result"
