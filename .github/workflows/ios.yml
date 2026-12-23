@@ -46,7 +46,41 @@ jobs:
     steps:
       - if: inputs.xcode
         run: sudo xcode-select --switch "/Applications/Xcode_${{ inputs.xcode }}.app"
-      - name: Probe
+      - if: inputs.probe == 'logs'
+        name: Who keeps the Mac busy
+        run: |
+          set +e
+          now() { date -u +%T; }
+          busy() { for _ in 1 2 3; do ps -Aro pcpu,comm | sed -n 2,9p | sed -E 's#^ *([0-9.]+) .*/#\1 #' | tr '\n' ';'; echo; sleep 6; done; }
+          DEVICE=$(xcrun simctl list devices available --json | jq -r --arg name "$NAME" --arg ios "$IOS" '
+            [.devices | to_entries[] | [.key | scan("[0-9]+")] as $os | .value[]
+              | select(.name == $name and ($ios == "" or $ios == ($os | join(".")))) | {id: .udid, os: ($os | map(tonumber))}]
+            | max_by(.os).id')
+          xcrun simctl bootstatus "$DEVICE" -b | tail -1
+          echo "$(now) booted"; sleep 100
+          echo "$(now) as it is"; busy
+          (xcrun simctl spawn "$DEVICE" log stream --level debug --style compact > stream.log 2>&1) &
+          sleep 30
+          echo "$(now) with a log stream"; busy
+          wc -l stream.log
+          awk '$1 ~ /^20/ {split($4,p,"["); n[p[1]]++} END{for(k in n) print n[k], k}' stream.log | sort -rn | head -14
+          echo "--- what apsd writes"
+          grep ' apsd\[' stream.log | sed -n 1,25p | cut -c1-300
+          grep ' apsd\[' stream.log | sed -E 's/^[^]]*\] //; s/0x[0-9a-f]+/#/g; s/[0-9]+/N/g' | cut -c1-130 | sort | uniq -c | sort -rn | head -14
+          xcrun simctl spawn "$DEVICE" launchctl list | grep -i 'aps'
+          xcrun simctl spawn "$DEVICE" launchctl disable system/com.apple.apsd; echo "disable: $?"
+          xcrun simctl spawn "$DEVICE" launchctl bootout system/com.apple.apsd; echo "bootout: $?"
+          sleep 30
+          echo "$(now) without apsd"; busy
+          : > stream.log; sleep 20
+          awk '$1 ~ /^20/ {split($4,p,"["); n[p[1]]++} END{for(k in n) print n[k], k}' stream.log | sort -rn | head -8
+          pkill -f 'log stream'
+          sleep 10
+          echo "$(now) without apsd and without a log stream"; busy
+          echo "--- who listens to the host's logs"
+          pgrep -fl 'log stream|provjobd|diagnosticd|logd'
+      - if: inputs.probe != 'logs'
+        name: Probe
         run: |
           set +e
           now() { date -u +%T; }
