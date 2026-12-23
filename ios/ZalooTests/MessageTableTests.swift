@@ -176,41 +176,61 @@ final class MessageTableTests: XCTestCase {
 
     func testAMessageIsLiftedFromItsPlaceWithItsReactions() throws {
         view.menu = { _ in UIMenu() }
-        for reactions in [[], [Reaction(key: "/-heart", emoji: "❤️", count: 1)]] {
+        for reactions in [[], [heart]] {
             view.show([message(159, text: "Một"), message(160, text: "Hai", reactions: reactions)])
             settle()
             for id in ["159", "160"] {
-                let configuration = try XCTUnwrap(longPress(id) { $0.midX })
-                let preview = try XCTUnwrap(
+                let configuration = try XCTUnwrap(longPress(id) { $0.midX }), row = try frame(of: id)
+                var part = try XCTUnwrap(scroll.bubbles[id])
+                if id == "160", !reactions.isEmpty { part = part.union(try XCTUnwrap(scroll.reactions[id])) }
+                part = part.offsetBy(dx: row.minX, dy: row.minY)
+
+                let open = try XCTUnwrap(
                     view.tableView(view.table, previewForHighlightingContextMenuWithConfiguration: configuration)
                 )
-                let row = try frame(of: id), bubble = try XCTUnwrap(scroll.bubbles[id])
-                let outline = try XCTUnwrap(preview.parameters.visiblePath), visible = outline.bounds
-                XCTAssertTrue(outline.contains(CGPoint(x: bubble.midX, y: bubble.midY)))
-                XCTAssertFalse(outline.contains(CGPoint(x: bubble.minX + 2, y: bubble.minY + 2)), "Beside a round corner")
-                XCTAssertEqual(visible.minX, bubble.minX, accuracy: 1)
-                XCTAssertEqual(visible.width, bubble.width, accuracy: 1)
-                XCTAssertEqual(visible.maxY, row.height, accuracy: 1)
-                XCTAssertEqual(preview.target.center.x, row.minX + visible.midX, accuracy: 1)
-                XCTAssertEqual(preview.target.center.y, row.minY + visible.midY, accuracy: 1)
+                XCTAssertTrue(isSame(place(of: open.view), part), "\(place(of: open.view)) for \(part)")
+                XCTAssertTrue(isSame(place(of: open.view.subviews[0]), row), "What the row shows hasn't moved")
+                XCTAssertEqual(open.target.center.x, part.midX, accuracy: 1)
+                XCTAssertEqual(open.target.center.y, part.midY, accuracy: 1)
+                let outline = try XCTUnwrap(open.parameters.visiblePath)
+                XCTAssertTrue(isSame(outline.bounds, open.view.bounds), "Or iOS 26 puts it in the wrong place")
+                XCTAssertTrue(outline.contains(CGPoint(x: outline.bounds.midX, y: outline.bounds.minY + 20)))
+                XCTAssertFalse(outline.contains(CGPoint(x: outline.bounds.minX + 2, y: outline.bounds.minY + 2)), "Round corners")
+
+                let closing = try XCTUnwrap(
+                    view.tableView(view.table, previewForDismissingContextMenuWithConfiguration: configuration)
+                )
+                XCTAssertEqual(closing.target.center.y, open.target.center.y, accuracy: 1)
+                XCTAssertTrue(isSame(place(of: closing.view.subviews[0]), row))
             }
         }
     }
 
-    func testAMessageGrowsOnlyOnceItsMenuIsGone() throws {
+    func testANewReactionShowsAtOnceButItsRowGrowsOnlyWhenTheMenuIsGone() throws {
         view.menu = { _ in UIMenu() }
         view.show([message(159, text: "Một"), message(160, text: "Hai")])
         settle()
         let height = try frame(of: "160").height
         let configuration = try XCTUnwrap(longPress("160") { $0.midX }), closing = Animator()
+        view.tableView(view.table, willDisplayContextMenu: configuration, animator: nil)
         view.tableView(view.table, willEndContextMenuInteraction: configuration, animator: closing)
-        let heart = Reaction(key: "/-heart", emoji: "❤️", count: 1)
+        let lifted = try XCTUnwrap(
+            view.tableView(view.table, previewForDismissingContextMenuWithConfiguration: configuration)
+        ).view
+
         view.show([message(159, text: "Một"), message(160, text: "Hai", reactions: [heart])])
         settle()
         XCTAssertEqual(try frame(of: "160").height, height)
+        XCTAssertEqual(try XCTUnwrap(scroll.bubbles["160"]).minY, 8, accuracy: 1)
+        let reaction = try XCTUnwrap(scroll.reactions["160"])
+        XCTAssertTrue(lifted.frame.contains(reaction), "\(reaction) is cut off by \(lifted.frame)")
+
         closing.completions.forEach { $0() }
         settle()
-        XCTAssertGreaterThan(try frame(of: "160").height, height)
+        XCTAssertEqual(try frame(of: "160").height, reaction.maxY, accuracy: 1)
+        XCTAssertEqual(try frame(of: "160").maxY, 712, accuracy: 1)
+        XCTAssertEqual(try XCTUnwrap(scroll.bubbles["160"]).minY, 8, accuracy: 1)
+        XCTAssertTrue(isSame(place(of: lifted), try frame(of: "160")), "The row is whole again")
     }
 
     func testAMessageThatComesTwiceIsShownOnce() throws {
@@ -219,6 +239,15 @@ final class MessageTableTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    private let heart = Reaction(key: "/-heart", emoji: "❤️", count: 1)
+
+    private func place(of view: UIView) -> CGRect { view.convert(view.bounds, to: self.view) }
+
+    private func isSame(_ one: CGRect, _ other: CGRect) -> Bool {
+        abs(one.minX - other.minX) < 1 && abs(one.minY - other.minY) < 1
+            && abs(one.maxX - other.maxX) < 1 && abs(one.maxY - other.maxY) < 1
+    }
 
     private func rows(_ ids: ClosedRange<Int>) -> [ChatRow] {
         ids.map { message($0, text: String(repeating: "Tin nhắn số \($0). ", count: 1 + $0 * 7 % 11)) }
