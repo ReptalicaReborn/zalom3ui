@@ -25,13 +25,14 @@ extension AttributedString {
         Task.detached(priority: .userInitiated) { _ = linked("Xem ảnh ở https://zalo.me nhé.") }
     }
 
-    /// `text` with its web and mail addresses as links.
+    /// `text` with its web and mail addresses as links. Nothing else: a tap on a message shouldn't start other apps.
     static func linked(_ text: String) -> AttributedString {
         var rich = AttributedString(text)
         // Most messages have no link: don't search every "ok".
         guard text.contains(where: { $0 == "." || $0 == ":" }) else { return rich }
         for match in linkDetector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? [] {
-            guard let url = match.url, let range = Range(match.range, in: text), let marked = Range(range, in: rich) else { continue }
+            guard let url = match.url, ["http", "https", "mailto"].contains(url.scheme?.lowercased()),
+                  let range = Range(match.range, in: text), let marked = Range(range, in: rich) else { continue }
             rich[marked].link = url
             rich[marked].underlineStyle = Text.LineStyle.single
         }
