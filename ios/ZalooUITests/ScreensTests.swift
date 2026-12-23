@@ -23,12 +23,13 @@ final class ScreensTests: XCTestCase {
         XCTAssertTrue(app.buttons["Get QR code"].waitForExistence(timeout: patience))
         shoot("login")
 
-        // A real code from Zalo, or the reason in plain words when this computer can't reach it.
+        // A real code from Zalo, or the reason in plain words when this computer can't reach it. That can take a while:
+        // the core makes four requests and gives each one 20 seconds to connect.
         tap("Get QR code")
         let code = element("login-code")
         let problem = element("login-problem")
         let answer = expectation(for: NSPredicate { _, _ in code.exists || problem.exists }, evaluatedWith: nil)
-        wait(for: [answer], timeout: 40)
+        wait(for: [answer], timeout: 90)
         shoot("login-code")
         XCTAssertFalse(problem.exists && problem.label.contains("http"), problem.label)
     }

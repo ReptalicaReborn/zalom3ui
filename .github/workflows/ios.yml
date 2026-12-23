@@ -15,8 +15,8 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: Mac to run the app on (macos-15-intel has iOS 18; macos-26-intel is slow, for when no macos-26 is free)
-        default: macos-26
+        description: Mac to run the app on (macos-15-intel has iOS 18; macos-26 is much faster, but often none is free)
+        default: macos-26-intel
       xcode:
         description: Xcode there, like 26.3 (empty takes the default)
       device:
@@ -32,8 +32,8 @@ jobs:
     # A pull request from a branch of this repository already ran for its push. Trying one test or another Mac needs no new IPA.
     if: >
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
-      && (inputs.runner || 'macos-26') == 'macos-26' && !inputs.test
-    runs-on: macos-26
+      && (inputs.runner || 'macos-26-intel') == 'macos-26-intel' && !inputs.test
+    runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -68,7 +68,7 @@ jobs:
 
   simulator:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ${{ inputs.runner || 'macos-26' }}
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
     env:
       XCODE: ${{ inputs.xcode }}
@@ -132,14 +132,18 @@ jobs:
           # The login test accepts a code as well as the reason why there is none.
           curl -sS -m 20 -o /dev/null -w 'Zalo answers this Mac with %{http_code}\n' https://id.zalo.me/ || true
           xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
-          xcrun simctl io "$DEVICE" recordVideo --codec h264 --force screens/ui-tests.mp4 &
-          recorder=$!
+          # Not on an Intel Mac: the video takes most of its processor, and iOS then stands still at times.
+          recorder=
+          if [ "$(uname -m)" = arm64 ]; then
+            xcrun simctl io "$DEVICE" recordVideo --codec h264 --force screens/ui-tests.mp4 &
+            recorder=$!
+          fi
           result=0
           xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo \
             -only-testing "${TEST:-ZalooUITests}" \
             -destination "id=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO -collect-test-diagnostics never |
             tee screens/ui-tests.log | xcbeautify --renderer github-actions || result=$?
-          kill -INT "$recorder" && wait "$recorder" || true
+          [ -z "$recorder" ] || { kill -INT "$recorder" && wait "$recorder"; } || true
           cp "$(xcrun simctl get_app_container "$DEVICE" com.zalom3ui.app data)/Library/Application Support/Zaloo/zaloo.log" \
             screens/core.log || true
           # Only now: an Intel Mac is too slow to write it down all the time.
