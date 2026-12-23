@@ -26,6 +26,10 @@ on:
         description: Its iOS version, like 18.6 (empty takes the newest; one that isn't there is downloaded)
       test:
         description: Only this one, like ZalooUITests/ScreensTests/testPhoto (empty runs them all)
+      record:
+        description: TEMPORARY, let Xcode record the screen
+      times:
+        description: TEMPORARY, how often
 
 jobs:
   ipa:
@@ -75,6 +79,7 @@ jobs:
       NAME: ${{ inputs.device || 'iPhone 17 Pro' }}
       IOS: ${{ inputs.ios }}
       TEST: ${{ inputs.test }}
+      TIMES: ${{ inputs.times }}
     steps:
       - if: inputs.xcode
         run: sudo xcode-select --switch "/Applications/Xcode_$XCODE.app"
@@ -102,6 +107,11 @@ jobs:
           xcrun simctl list devices | grep "$DEVICE"
           echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
           mkdir screens
+      - if: inputs.record
+        name: TEMPORARY
+        run: |
+          sed -i '' -e 's/"keepNever"/"keepAlways"/' -e 's/"screenshots"/"screenRecording"/' ios/Zaloo.xcodeproj/xcshareddata/xcschemes/Zaloo.xcscheme
+          git diff --stat
       - name: Build
         id: build
         run: >
@@ -139,11 +149,25 @@ jobs:
             recorder=$!
           fi
           # TEMPORARY
-          (while sleep 4; do date -u +'== %T'; ps -Aro pcpu,comm | sed -n 2,9p | sed -E 's#^ *([0-9.]+) .*/#\1 #'; done > screens/load.log) &
+          (dumps=0
+          while sleep 4; do
+            date -u +'== %T'
+            ps -Aro pcpu,comm | sed -n 2,9p | sed -E 's#^ *([0-9.]+) .*/#\1 #'
+            newest=$(ls -t ~/Library/Developer/CoreSimulator/Devices/"$DEVICE"/data/Containers/Data/Application/*/Library/Application\ Support/Zaloo/stuck.log 2>/dev/null | head -1 || true)
+            [ -z "$newest" ] || cp "$newest" screens/stuck.log
+            # Who does everyone wait for, when the app doesn't answer for more than about 15 seconds?
+            if [ "$dumps" -lt 3 ] && [ -f screens/stuck.log ] && awk '/^==== .*no answer/{n=0; stuck=1} /^==== .*answered/{stuck=0} /^---- look/{n++} END{exit !(stuck && n>=7)}' screens/stuck.log; then
+              dumps=$((dumps + 1))
+              date -u +'== %T spindump'
+              sudo spindump -notarget 3 20 -noBinary -o "screens/spindump-$dumps.txt" > /dev/null 2>&1 || echo "no spindump"
+              gzip -f "screens/spindump-$dumps.txt" || true
+            fi
+          done > screens/load.log) &
           load=$!
+          (sleep 1500; pkill -INT xcodebuild) &
           result=0
           xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo \
-            -only-testing "${TEST:-ZalooUITests}" \
+            -only-testing "${TEST:-ZalooUITests}" ${TIMES:+-test-iterations "$TIMES"} \
             -destination "id=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO -collect-test-diagnostics never |
             tee screens/ui-tests.log | xcbeautify --renderer github-actions || result=$?
           [ -z "$recorder" ] || { kill -INT "$recorder" && wait "$recorder"; } || true
