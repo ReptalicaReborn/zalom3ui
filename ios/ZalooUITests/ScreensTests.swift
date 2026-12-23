@@ -158,7 +158,10 @@ final class ScreensTests: XCTestCase {
         XCTAssertTrue(element("message-field").isHittable)
 
         photo.tap()
-        Thread.sleep(forTimeInterval: 2)
+        let field = element("message-field")
+        eventually { !field.exists || !field.isHittable }
+        // A plain background makes a tiny file.
+        eventually { (self.middle()?.count ?? 0) > 100_000 }
         shoot("photo")
     }
 
@@ -259,6 +262,7 @@ final class ScreensTests: XCTestCase {
         return image.cropping(to: area).flatMap { UIImage(cgImage: $0).pngData() }
     }
 
+    /// Waits for the end of a movement. Not forever: some things on screen never stand still.
     private func waitUntilStill() {
         var last = middle()
         for _ in 0..<20 {
@@ -270,8 +274,8 @@ final class ScreensTests: XCTestCase {
     }
 
     private func shoot(_ name: String) {
-        // Lets a transition end.
         Thread.sleep(forTimeInterval: 0.6)
+        waitUntilStill()
         let picture = XCUIScreen.main.screenshot()
         if let folder = ProcessInfo.processInfo.environment["SCREENSHOT_DIR"] {
             try? picture.pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))

@@ -32,6 +32,34 @@ final class MessageTableTests: XCTestCase {
         XCTAssertTrue(scroll.isAtNewest)
     }
 
+    /// Also near the edges of the screen, where iOS likes to leave room for its bars.
+    func testEveryRowIsAsHighAsItsBubble() throws {
+        show(100...160)
+        settle()
+        try checkRows()
+        _ = try scrollUp()
+        try checkRows()
+    }
+
+    func testAMessageThatGrowsPushesTheOthersUp() throws {
+        show(100...160)
+        let height = try frame(of: "160").height, above = try bottom(of: "159")
+        view.show(rows(100...159) + [message(160, text: String(repeating: "More than before. ", count: 20))])
+        settle()
+        let grown = try frame(of: "160")
+        XCTAssertGreaterThan(grown.height, height + 60)
+        XCTAssertEqual(grown.maxY, 712, accuracy: 1)
+        XCTAssertEqual(try bottom(of: "159"), above - (grown.height - height), accuracy: 1)
+        try checkRows()
+
+        // Below what the user reads, nobody notices.
+        let id = try scrollUp()
+        let before = try bottom(of: id)
+        show(100...160)
+        settle()
+        XCTAssertEqual(try bottom(of: id), before, accuracy: 1)
+    }
+
     func testOlderMessagesDontMoveTheOthers() throws {
         show(100...160)
         let id = try scrollUp()
@@ -86,13 +114,46 @@ final class MessageTableTests: XCTestCase {
         XCTAssertEqual(try bottom(of: id), before, accuracy: 1)
     }
 
-    func testScrollsToAMessage() throws {
+    func testScrollsToAMessageAndBack() throws {
         show(1...160)
         XCTAssertTrue(view.scroll(to: .message("20")))
         settle()
         let place = try frame(of: "20")
         XCTAssertEqual(place.midY, (100 + 720) / 2, accuracy: 5, "In the middle between the bars")
         XCTAssertFalse(view.scroll(to: .message("unknown")))
+
+        // The rows below were never on screen: scrolling there must not jump.
+        for step in 1...60 {
+            let id = try inTheMiddle()
+            let before = try bottom(of: id)
+            view.table.contentOffset.y -= 40
+            view.table.layoutIfNeeded()
+            XCTAssertEqual(try bottom(of: id), before - 40, accuracy: 1, "Step \(step)")
+        }
+
+        XCTAssertTrue(view.scroll(to: .newest))
+        settle()
+        XCTAssertEqual(try bottom(of: "160"), 712, accuracy: 1)
+    }
+
+    func testTurningThePhoneAndLargerText() throws {
+        show(100...160)
+        let height = try frame(of: "158").height
+        view.frame.size.width = 700
+        view.layoutIfNeeded()
+        settle()
+        XCTAssertLessThan(try frame(of: "158").height, height)
+        XCTAssertEqual(try bottom(of: "160"), 712, accuracy: 1)
+        try checkRows()
+
+        view.frame.size.width = 390
+        view.layoutIfNeeded()
+        view.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+        view.updateTraitsIfNeeded()
+        settle()
+        XCTAssertGreaterThan(try frame(of: "158").height, height)
+        XCTAssertEqual(try bottom(of: "160"), 712, accuracy: 1)
+        try checkRows()
     }
 
     func testALongPressCountsOnlyOnTheBubble() throws {
@@ -120,15 +181,16 @@ final class MessageTableTests: XCTestCase {
     // MARK: Helpers
 
     private func rows(_ ids: ClosedRange<Int>) -> [ChatRow] {
-        ids.map { id in
-            let text = String(repeating: "Tin nhắn số \(id). ", count: 1 + id * 7 % 11)
-            return .message(
-                ChatMessage(
-                    id: String(id), threadId: "1", threadKind: .user, fromId: "1", fromName: "Minh Anh", isSelf: id % 3 == 0,
-                    ts: 1_700_000_000_000 + id * 60_000, msgType: "webchat", text: text
-                ), first: true, last: true
-            )
-        }
+        ids.map { message($0, text: String(repeating: "Tin nhắn số \($0). ", count: 1 + $0 * 7 % 11)) }
+    }
+
+    private func message(_ id: Int, text: String) -> ChatRow {
+        .message(
+            ChatMessage(
+                id: String(id), threadId: "1", threadKind: .user, fromId: "1", fromName: "Minh Anh", isSelf: id % 3 == 0,
+                ts: 1_700_000_000_000 + id * 60_000, msgType: "webchat", text: text
+            ), first: true, last: true
+        )
     }
 
     private func show(_ ids: ClosedRange<Int>) {
@@ -141,8 +203,25 @@ final class MessageTableTests: XCTestCase {
     private func scrollUp() throws -> String {
         view.table.contentOffset.y += 700
         settle()
+        return try inTheMiddle()
+    }
+
+    private func inTheMiddle() throws -> String {
         let middle = view.table.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), from: view)
         return try XCTUnwrap(view.table.indexPathForRow(at: middle).flatMap { view.source.itemIdentifier(for: $0) })
+    }
+
+    /// Every bubble on screen fills its row, below the 8 points that are above each.
+    private func checkRows(line: UInt = #line) throws {
+        let paths = try XCTUnwrap(view.table.indexPathsForVisibleRows)
+        XCTAssertGreaterThan(paths.count, 5, line: line)
+        for path in paths {
+            let id = try XCTUnwrap(view.source.itemIdentifier(for: path))
+            let row = view.table.rectForRow(at: path), bubble = try XCTUnwrap(scroll.bubbles[id])
+            let cell = try XCTUnwrap(view.table.cellForRow(at: path))
+            XCTAssertEqual(bubble.minY, 8, accuracy: 1, "Message \(id), safe area \(cell.safeAreaInsets)", line: line)
+            XCTAssertEqual(row.height, bubble.maxY, accuracy: 1, "Message \(id), safe area \(cell.safeAreaInsets)", line: line)
+        }
     }
 
     /// Lets animations and layout end.

@@ -82,7 +82,9 @@ struct BubbleText: View {
     var message: ChatMessage
 
     var body: some View {
-        Text(text + message.footerSpace).accessibilityLabel(Text(text)).accessibilityHidden(text.characters.isEmpty)
+        (Text(text) + message.footerSpace)
+            .accessibilityLabel(Text(text))
+            .accessibilityHidden(text.characters.isEmpty)
     }
 }
 
@@ -96,12 +98,16 @@ extension View {
 }
 
 extension ChatMessage {
-    /// Invisible text as wide as the footer.
-    var footerSpace: AttributedString {
+    /// Invisible text as wide as the footer, with the same icons in it. Only its start may go to the next line.
+    var footerSpace: Text {
         let time = TimeText().clock(ts).replacingOccurrences(of: " ", with: "\u{A0}")
-        var space = AttributedString(" \u{A0}" + time + (statusLabel == nil ? "" : "\u{A0}\u{A0}\u{A0}\u{A0}\u{A0}\u{A0}\u{A0}"))
-        space.font = .caption2
-        space.foregroundColor = .clear
-        return space
+        var space = Text(verbatim: " \u{A0}" + time)
+        if let label = statusLabel {
+            for _ in 0..<(label == "Sent" ? 1 : 2) {
+                space = space + Text(verbatim: "\u{2060}") + Text(Image(systemName: "checkmark.circle"))
+            }
+            space = space + Text(verbatim: "\u{2060}\u{A0}")
+        }
+        return space.font(.caption2).foregroundColor(.clear)
     }
 }

@@ -27,8 +27,10 @@ on:
 
 jobs:
   ipa:
-    # A pull request from a branch of this repository already ran for its push.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    # A pull request from a branch of this repository already ran for its push. Trying another Mac needs no new IPA.
+    if: >
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
+      && (inputs.runner || 'macos-26-intel') == 'macos-26-intel'
     runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
@@ -79,8 +81,8 @@ jobs:
         with:
           workspaces: rust
           cache-on-failure: true
-      # There is one of each name for every iOS version. It finishes starting while the app compiles.
-      - name: Start the simulator
+      # There is one of each name for every iOS version.
+      - name: Choose the simulator
         run: |
           DEVICE=$(xcrun simctl list devices available --json | jq -r --arg name "$NAME" --arg ios "$IOS" '
             [.devices | to_entries[] | [.key | scan("[0-9]+")] as $os | .value[]
@@ -88,23 +90,28 @@ jobs:
             | max_by(.os).id')
           xcrun simctl list devices | grep "$DEVICE"
           echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
-          xcrun simctl boot "$DEVICE"
+          mkdir screens
       - name: Build
+        id: build
         run: >
           xcodebuild build-for-testing -quiet -project ios/Zaloo.xcodeproj -scheme Zaloo
           -destination "id=$DEVICE" -derivedDataPath build
+      # Not while the app compiles: these Macs are too slow for both.
+      - name: Start the simulator
+        run: xcrun simctl bootstatus "$DEVICE" -b
       - name: Unit tests
         run: |
           set -o pipefail
           xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo -only-testing ZalooTests \
             -destination "id=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO |
-            xcbeautify --renderer github-actions
+            tee screens/unit-tests.log | xcbeautify --renderer github-actions
       - name: UI tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           set -o pipefail
           export TEST_RUNNER_SCREENSHOT_DIR="$PWD/screens"
-          mkdir -p screens
-          xcrun simctl bootstatus "$DEVICE"
+          # The login test accepts a code as well as the reason why there is none.
+          curl -sS -m 20 -o /dev/null -w 'Zalo answers this Mac with %{http_code}\n' https://id.zalo.me/ || true
           xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
           xcrun simctl spawn "$DEVICE" log stream --style compact --predicate 'process == "Zaloo"' > screens/app.log &
           xcrun simctl io "$DEVICE" recordVideo --codec h264 --force screens/ui-tests.mp4 &
@@ -112,8 +119,10 @@ jobs:
           result=0
           xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo -only-testing ZalooUITests \
             -destination "id=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO |
-            xcbeautify --renderer github-actions || result=$?
+            tee screens/ui-tests.log | xcbeautify --renderer github-actions || result=$?
           kill -INT "$recorder" && wait "$recorder" || true
+          cp "$(xcrun simctl get_app_container "$DEVICE" com.zalom3ui.app data)/Library/Application Support/Zaloo/zaloo.log" \
+            screens/core.log || true
           exit "$result"
       - uses: actions/upload-artifact@v4
         if: always()

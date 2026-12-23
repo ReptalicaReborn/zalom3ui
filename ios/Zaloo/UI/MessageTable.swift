@@ -25,8 +25,8 @@ final class ChatScroll {
 /// The rows of a conversation, the newest at the bottom.
 ///
 /// This is a table that stands on its head, with every row turned back around: its first row is the newest message. Older
-/// messages are added at its end, so what is on screen stays where it is. (SwiftUI's lazy stacks guess the height of rows
-/// they haven't shown yet, and jump.)
+/// messages are added at its end, so what is on screen stays where it is, and every row is measured before it is shown.
+/// (SwiftUI's lazy stacks guess the height of rows they haven't shown yet, and jump.)
 struct MessageTable: UIViewRepresentable {
     /// Oldest first.
     var rows: [ChatRow]
@@ -80,9 +80,12 @@ final class MessageTableView: UIView, UITableViewDelegate {
             let insets = UIEdgeInsets(top: covered.bottom + 8, left: 0, bottom: covered.top + 8 + Self.extra, right: 0)
             let offset = table.contentOffset.y - (insets.top - table.contentInset.top)
             table.contentInset = insets
-            table.verticalScrollIndicatorInsets = UIEdgeInsets(top: covered.bottom, left: 0, bottom: covered.top + Self.extra, right: 0)
-            // The message above the text field stays there, unless a finger is moving the messages.
-            if !table.isTracking, !table.isDecelerating {
+            table.verticalScrollIndicatorInsets.top = covered.bottom
+            table.verticalScrollIndicatorInsets.bottom = covered.top + Self.extra
+            if isGoingToNewest {
+                scroll(to: .newest)
+            } else if !table.isTracking, !table.isDecelerating {
+                // The message above the text field stays there, unless a finger is moving the messages.
                 let last = table.contentSize.height + table.contentInset.bottom - table.bounds.height
                 table.contentOffset.y = max(newestOffset, min(offset, last))
             }
@@ -92,14 +95,21 @@ final class MessageTableView: UIView, UITableViewDelegate {
     private let scroll: ChatScroll
     let table = UITableView()
     private let spinner = UIActivityIndicatorView()
-    /// What the table shows, by id.
-    private var rows: [String: ChatRow] = [:]
     private(set) lazy var source = UITableViewDiffableDataSource<Int, String>(tableView: table) { [unowned self] _, path, id in
         cell(id, at: path)
     }
+    /// What the table shows, by id.
+    private var rows: [String: ChatRow] = [:]
+    /// How high these rows are, once they were measured. No row changes its height by itself.
+    private var heights: [String: CGFloat] = [:]
+    /// Measures rows and is never on screen.
+    private let ruler = RowCell(style: .default, reuseIdentifier: nil)
+    private var isGoingToNewest = false
 
     private static let cell = "cell"
     private static let upsideDown = CGAffineTransform(scaleX: 1, y: -1)
+    /// The height of rows that weren't needed yet, for the scroll bar.
+    private static let guess: CGFloat = 60
     /// How far the table reaches beyond the top of the screen. When the keyboard opens, the rows that it pushes out there
     /// would otherwise vanish before they have left.
     private static let extra: CGFloat = 400
@@ -110,11 +120,10 @@ final class MessageTableView: UIView, UITableViewDelegate {
         clipsToBounds = true
         table.transform = Self.upsideDown
         table.delegate = self
-        table.register(UITableViewCell.self, forCellReuseIdentifier: Self.cell)
+        table.register(RowCell.self, forCellReuseIdentifier: Self.cell)
         table.backgroundColor = .clear
         table.separatorStyle = .none
         table.allowsSelection = false
-        table.estimatedRowHeight = 60
         table.sectionHeaderTopPadding = 0
         table.contentInsetAdjustmentBehavior = .never
         table.keyboardDismissMode = .interactive
@@ -130,6 +139,9 @@ final class MessageTableView: UIView, UITableViewDelegate {
         spinner.frame.size.height = 56
         spinner.startAnimating()
         addSubview(table)
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (view: MessageTableView, _: UITraitCollection) in
+            view.measureAgain {}
+        }
     }
 
     @available(*, unavailable)
@@ -139,7 +151,11 @@ final class MessageTableView: UIView, UITableViewDelegate {
         super.layoutSubviews()
         // Not `frame`, which means nothing for a view that is turned.
         let size = CGSize(width: bounds.width, height: bounds.height + Self.extra)
-        if table.bounds.size != size { table.bounds.size = size }
+        if table.bounds.width != size.width {
+            measureAgain { table.bounds.size = size }
+        } else if table.bounds.height != size.height {
+            table.bounds.size = size
+        }
         table.center = CGPoint(x: bounds.midX, y: (bounds.height - Self.extra) / 2)
     }
 
@@ -151,43 +167,68 @@ final class MessageTableView: UIView, UITableViewDelegate {
         var ids = Set<String>()
         let new = new.reversed().filter { ids.insert($0.id).inserted }
         let old = source.snapshot().itemIdentifiers
-        let changed = new.filter { row in rows[row.id].map { $0 != row } ?? false }.map(\.id)
-        guard new.map(\.id) != old || !changed.isEmpty else { return }
+        let fresh = Set(new.filter { rows[$0.id] != $0 }.map(\.id))
+        guard new.map(\.id) != old || !fresh.isEmpty else { return }
 
-        let wasAtNewest = isAtNewest
+        let isAtNewest = isAtNewest
+        let changed = fresh.filter { rows[$0] != nil }
         let hasNewest = new.first.map { rows[$0.id] == nil } ?? false
         let isMine = if case .queued? = new.first { true } else { false }
         // My message comes back from Zalo and takes the place of its copy: that shouldn't be seen.
         let isSwap = old.contains { id in
             if case .queued? = rows[id] { !ids.contains(id) } else { false }
         }
-        // What the user is reading further up stays in its place.
-        let fixed = wasAtNewest ? nil : table.indexPathsForVisibleRows?.first { ids.contains(old[$0.row]) }
-        let position = fixed.map { table.rectForRow(at: $0).minY - table.contentOffset.y }
+        let place = isGoingToNewest ? nil : findPlace { ids.contains($0) }
 
         rows = Dictionary(uniqueKeysWithValues: new.map { ($0.id, $0) })
+        for id in fresh { heights[id] = nil }
+        if let place {
+            // What comes in below has to be measured now, or it would move the rest when it is scrolled into view.
+            for row in new.prefix(while: { $0.id != place.id }) where fresh.contains(row.id) { _ = height(of: row) }
+        }
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
         snapshot.appendItems(new.map(\.id))
-        snapshot.reconfigureItems(changed)
-        source.apply(snapshot, animatingDifferences: wasAtNewest && !old.isEmpty && !isSwap)
-
-        if let fixed, let position, let path = source.indexPath(for: old[fixed.row]) {
-            table.layoutIfNeeded()
-            table.contentOffset.y = table.rectForRow(at: path).minY - position
+        snapshot.reconfigureItems(Array(changed))
+        let isAnimated = isAtNewest && !old.isEmpty && !isSwap
+        let apply = { [self] in
+            source.apply(snapshot, animatingDifferences: isAnimated)
+            // The table asks for the heights again.
+            if !changed.isEmpty { table.performBatchUpdates(nil) }
         }
-        if hasNewest, isMine || wasAtNewest, !old.isEmpty, !table.isTracking { scroll(to: .newest) }
+        if isAnimated { apply() } else { UIView.performWithoutAnimation(apply) }
+        if let place { keep(place) }
+        if isGoingToNewest || (hasNewest && (isMine || isAtNewest)), !old.isEmpty, !table.isTracking { scroll(to: .newest) }
+    }
+
+    /// The lowest row on screen and how far it is from the bottom, while the user reads further up.
+    private func findPlace(where isCandidate: (String) -> Bool = { _ in true }) -> (id: String, distance: CGFloat)? {
+        guard !isAtNewest else { return nil }
+        for path in (table.indexPathsForVisibleRows ?? []).sorted() {
+            if let id = source.itemIdentifier(for: path), isCandidate(id) {
+                return (id, table.rectForRow(at: path).minY - table.contentOffset.y)
+            }
+        }
+        return nil
+    }
+
+    /// Scrolls so that a row is where it was before the table changed.
+    private func keep(_ place: (id: String, distance: CGFloat)) {
+        guard let path = source.indexPath(for: place.id) else { return }
+        table.layoutIfNeeded()
+        let offset = table.rectForRow(at: path).minY - place.distance
+        if abs(offset - table.contentOffset.y) > 0.1 { table.contentOffset.y = offset }
     }
 
     private func cell(_ id: String, at path: IndexPath) -> UITableViewCell {
         let cell = table.dequeueReusableCell(withIdentifier: Self.cell, for: path)
         cell.transform = Self.upsideDown
-        cell.backgroundConfiguration = .clear()
-        if let row = rows[id], let view = content?(row) {
-            // With its own id, or a reused cell would show the picture of the row it had before.
-            cell.contentConfiguration = UIHostingConfiguration { view.id(id) }.margins(.all, 0).minSize(width: 0, height: 0)
-        }
+        if let row = rows[id] { (cell as? RowCell)?.content = rowContent(row) }
         return cell
+    }
+
+    private func rowContent(_ row: ChatRow) -> RowContent {
+        RowContent(view: content?(row), textSize: DynamicTypeSize(traitCollection.preferredContentSizeCategory) ?? .large)
     }
 
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt path: IndexPath) {
@@ -195,22 +236,52 @@ final class MessageTableView: UIView, UITableViewDelegate {
         if hasOlder, path.row >= rows.count - 6 { loadOlder?() }
     }
 
+    // MARK: Heights
+
+    func tableView(_ tableView: UITableView, estimatedHeightForRowAt path: IndexPath) -> CGFloat {
+        source.itemIdentifier(for: path).flatMap { heights[$0] } ?? Self.guess
+    }
+
+    func tableView(_ tableView: UITableView, heightForRowAt path: IndexPath) -> CGFloat {
+        source.itemIdentifier(for: path).flatMap { rows[$0] }.map(height) ?? Self.guess
+    }
+
+    private func height(of row: ChatRow) -> CGFloat {
+        if let known = heights[row.id] { return known }
+        guard table.bounds.width > 0 else { return Self.guess }
+        let height = ruler.height(of: rowContent(row), width: table.bounds.width)
+        heights[row.id] = height
+        return height
+    }
+
+    /// Makes a change after which every row has another height.
+    private func measureAgain(_ change: () -> Void) {
+        let place = findPlace()
+        change()
+        heights = [:]
+        source.applySnapshotUsingReloadData(source.snapshot())
+        if let place { keep(place) } else { table.contentOffset.y = newestOffset }
+    }
+
     // MARK: Scrolling
 
     private var newestOffset: CGFloat { -table.contentInset.top }
     private var isAtNewest: Bool { table.contentOffset.y < newestOffset + 40 }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        guard isAtNewest != scroll.isAtNewest else { return }
-        // Later, because an update of the SwiftUI views can be what scrolls.
-        Task { scroll.isAtNewest = isAtNewest }
-    }
-
     /// False if that row isn't in the table yet.
     @discardableResult
     func scroll(to target: ChatScroll.Target) -> Bool {
+        isGoingToNewest = false
         switch target {
         case .newest:
+            // Only the last part of a long way is animated, or every row on it would have to be made.
+            let start = newestOffset + 1.5 * table.bounds.height
+            if table.contentOffset.y > start {
+                table.contentOffset.y = start
+                table.layoutIfNeeded()
+            }
+            guard abs(table.contentOffset.y - newestOffset) > 1 else { break }
+            isGoingToNewest = true
             table.setContentOffset(CGPoint(x: 0, y: newestOffset), animated: true)
         case .message(let id):
             guard let path = source.indexPath(for: id) else { return false }
@@ -225,6 +296,21 @@ final class MessageTableView: UIView, UITableViewDelegate {
             }
         }
         return true
+    }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard isAtNewest != scroll.isAtNewest else { return }
+        // Later, because an update of the SwiftUI views can be what scrolls.
+        Task { scroll.isAtNewest = isAtNewest }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        isGoingToNewest = false
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        // It is not there yet when rows on the way were higher than guessed.
+        if isGoingToNewest { scroll(to: .newest) }
     }
 
     // MARK: Long press
@@ -260,5 +346,54 @@ final class MessageTableView: UIView, UITableViewDelegate {
         // In this view and not in the table, where the preview would be upside down.
         let center = convert(CGPoint(x: row.bounds.midX, y: row.bounds.midY), from: row)
         return UITargetedPreview(view: row, parameters: parameters, target: UIPreviewTarget(container: self, center: center))
+    }
+}
+
+/// What a cell shows.
+private struct RowContent: View {
+    var view: ChatRowView?
+    var textSize = DynamicTypeSize.large
+
+    var body: some View {
+        if let view {
+            view
+                // With its own id, or a reused cell would show the picture of the row it had before.
+                .id(view.row.id)
+                .fixedSize(horizontal: false, vertical: true)
+                .dynamicTypeSize(textSize)
+        }
+    }
+}
+
+/// A cell with a SwiftUI view. `UIHostingConfiguration` would be less code, but it adds the screen's safe area to rows near
+/// the edges.
+private final class RowCell: UITableViewCell {
+    var content: RowContent {
+        get { host.rootView }
+        set { host.rootView = newValue }
+    }
+
+    private let host = UIHostingController(rootView: RowContent())
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundConfiguration = .clear()
+        host.safeAreaRegions = []
+        host.view.backgroundColor = .clear
+        host.view.frame = contentView.bounds
+        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        contentView.addSubview(host.view)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Not used in a storyboard") }
+
+    /// How high a cell this wide has to be for `content`.
+    func height(of content: RowContent, width: CGFloat) -> CGFloat {
+        host.rootView = content
+        let height = host.sizeThatFits(in: CGSize(width: width, height: UIView.layoutFittingExpandedSize.height)).height
+        // Whole pixels, so that the table doesn't round it.
+        let scale = max(1, traitCollection.displayScale)
+        return (height * scale).rounded(.up) / scale
     }
 }
