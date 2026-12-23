@@ -82,21 +82,7 @@ final class MessageTableView: UIView, UITableViewDelegate {
 
     /// What the bars and the keyboard cover.
     var covered = UIEdgeInsets.zero {
-        didSet {
-            guard covered != oldValue else { return }
-            let insets = UIEdgeInsets(top: covered.bottom + 8, left: 0, bottom: covered.top + 8 + Self.extra, right: 0)
-            let offset = table.contentOffset.y - (insets.top - table.contentInset.top)
-            table.contentInset = insets
-            table.verticalScrollIndicatorInsets.top = covered.bottom
-            table.verticalScrollIndicatorInsets.bottom = covered.top + Self.extra
-            if isGoingToNewest {
-                scroll(to: .newest)
-            } else if !table.isTracking, !table.isDecelerating {
-                // The message above the text field stays there, unless a finger is moving the messages.
-                let last = table.contentSize.height + table.contentInset.bottom - table.bounds.height
-                table.contentOffset.y = max(newestOffset, min(offset, last))
-            }
-        }
+        didSet { makeRoom() }
     }
 
     private let scroll: ChatScroll
@@ -112,8 +98,10 @@ final class MessageTableView: UIView, UITableViewDelegate {
     /// Measures rows and is never on screen.
     private let ruler = RowCell(style: .default, reuseIdentifier: nil)
     private var isGoingToNewest = false
-    /// The messages that a menu has lifted out of their rows. Those rows keep their height, or it would look as if the message
-    /// jumped when it is put back.
+    /// What `show` got last.
+    private var latest: [ChatRow] = []
+    /// The messages that a menu has lifted out of their rows. They don't change until they are back: anything that makes them
+    /// larger, such as a new reaction, would be cut off.
     private var lifted: Set<String> = []
 
     private static let cell = "cell"
@@ -168,13 +156,34 @@ final class MessageTableView: UIView, UITableViewDelegate {
         table.center = CGPoint(x: bounds.midX, y: (bounds.height - Self.extra) / 2)
     }
 
+    /// Keeps the messages clear of what is covered.
+    private func makeRoom() {
+        var covered = covered
+        // A menu hides the keyboard for as long as it is open. The messages wait for it where they are.
+        if !lifted.isEmpty { covered.bottom = max(covered.bottom, table.verticalScrollIndicatorInsets.top) }
+        let insets = UIEdgeInsets(top: covered.bottom + 8, left: 0, bottom: covered.top + 8 + Self.extra, right: 0)
+        guard insets != table.contentInset else { return }
+        let offset = table.contentOffset.y - (insets.top - table.contentInset.top)
+        table.contentInset = insets
+        table.verticalScrollIndicatorInsets.top = covered.bottom
+        table.verticalScrollIndicatorInsets.bottom = covered.top + Self.extra
+        if isGoingToNewest {
+            scroll(to: .newest)
+        } else if !table.isTracking, !table.isDecelerating {
+            // The message above the text field stays there, unless a finger is moving the messages.
+            let last = table.contentSize.height + table.contentInset.bottom - table.bounds.height
+            table.contentOffset.y = max(newestOffset, min(offset, last))
+        }
+    }
+
     // MARK: Rows
 
     /// Shows `new`, oldest first.
     func show(_ new: [ChatRow]) {
+        latest = new
         // The newest first, and no row twice: the table would crash.
         var ids = Set<String>()
-        let new = new.reversed().filter { ids.insert($0.id).inserted }
+        let new = new.reversed().filter { ids.insert($0.id).inserted }.map { lifted.contains($0.id) ? rows[$0.id] ?? $0 : $0 }
         let old = source.snapshot().itemIdentifiers
         let fresh = Set(new.filter { rows[$0.id] != $0 }.map(\.id))
         guard new.map(\.id) != old || !fresh.isEmpty else { return }
@@ -190,7 +199,7 @@ final class MessageTableView: UIView, UITableViewDelegate {
         let place = isGoingToNewest ? nil : findPlace { ids.contains($0) }
 
         rows = Dictionary(uniqueKeysWithValues: new.map { ($0.id, $0) })
-        for id in fresh.subtracting(lifted) { heights[id] = nil }
+        for id in fresh { heights[id] = nil }
         if let place { measure(upTo: place.id, in: new.map(\.id)) }
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
@@ -231,7 +240,7 @@ final class MessageTableView: UIView, UITableViewDelegate {
         cell.transform = Self.upsideDown
         if let row = rows[id], let cell = cell as? RowCell {
             cell.content = rowContent(row)
-            if !lifted.contains(id) { cell.putBack() }
+            cell.putBack()
         }
         return cell
     }
@@ -360,13 +369,14 @@ final class MessageTableView: UIView, UITableViewDelegate {
     func tableView(
         _ tableView: UITableView, previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration
     ) -> UITargetedPreview? {
-        preview(configuration, hasRoom: Self.hasRoom)
+        preview(configuration)
     }
 
     func tableView(
         _ tableView: UITableView, willDisplayContextMenu configuration: UIContextMenuConfiguration,
         animator: (any UIContextMenuInteractionAnimating)?
     ) {
+        Self.log("MENU STARTS TO OPEN")
         if let id = configuration.identifier as? String { lifted.insert(id) }
     }
 
@@ -380,48 +390,32 @@ final class MessageTableView: UIView, UITableViewDelegate {
         animator.addCompletion { [weak self] in self?.putBack(id) }
     }
 
-    /// The message is back in its row, which now gets the height it needs.
+    /// A message is back in its row.
     private func putBack(_ id: String) {
         Self.log("MENU IS CLOSED")
         lifted.remove(id)
         if let path = source.indexPath(for: id) { (table.cellForRow(at: path) as? RowCell)?.putBack() }
-        heights[id] = nil
-        // The table asks for the heights again.
-        table.performBatchUpdates(nil)
+        show(latest)
+        UIView.animate(withDuration: 0.25) { self.makeRoom() }
     }
 
-    /// The bubble with its reactions, not its whole row. With `hasRoom`, a first reaction can still be added below it.
-    private func preview(_ configuration: UIContextMenuConfiguration, hasRoom: Bool = false) -> UITargetedPreview? {
+    /// The bubble with its reactions, not its whole row.
+    private func preview(_ configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
         guard let id = configuration.identifier as? String, let bubble = scroll.bubbles[id],
               case .message(let message, let isFirst, let isLast)? = rows[id],
               let path = source.indexPath(for: id), let cell = table.cellForRow(at: path) as? RowCell else { return nil }
-        var outline = Bubble.shape(isMine: message.isSelf, isFirst: isFirst, isLast: isLast).path(in: bubble), room: CGFloat = 0
+        var outline = Bubble.shape(isMine: message.isSelf, isFirst: isFirst, isLast: isLast).path(in: bubble)
         if !message.reactions.isEmpty, let reactions = scroll.reactions[id] {
             outline = outline.union(Capsule().path(in: reactions))
-        } else if hasRoom {
-            room = UIFont.preferredFont(forTextStyle: .caption1).lineHeight
         }
-        // As much above as below, so that the middle stays where it is.
-        let part = outline.boundingRect.insetBy(dx: 0, dy: -room)
+        let part = outline.boundingRect
         cell.lift(part)
-        outline = outline.offsetBy(dx: -part.minX, dy: -part.minY)
         let parameters = UIPreviewParameters()
         parameters.backgroundColor = .clear
-        if #available(iOS 26, *), Self.isRounded {
+        parameters.visiblePath = UIBezierPath(cgPath: outline.offsetBy(dx: -part.minX, dy: -part.minY).cgPath)
+        if #available(iOS 26, *) {
             // It leaves the chat bright inside the path. Of any other shape it takes the outer rectangle.
             parameters.visiblePath = UIBezierPath(roundedRect: cell.lifted.bounds, cornerRadius: 19)
-            if Self.isCompound, !message.reactions.isEmpty, let reactions = scroll.reactions[id] {
-                let path = UIBezierPath(roundedRect: bubble.offsetBy(dx: -part.minX, dy: -part.minY), cornerRadius: 19)
-                path.append(UIBezierPath(
-                    roundedRect: reactions.offsetBy(dx: -part.minX, dy: -part.minY), cornerRadius: reactions.height / 2
-                ))
-                parameters.visiblePath = path
-            }
-        } else if room > 0 {
-            parameters.visiblePath = UIBezierPath(rect: cell.lifted.bounds)
-            parameters.shadowPath = UIBezierPath(cgPath: outline.cgPath)
-        } else {
-            parameters.visiblePath = UIBezierPath(cgPath: outline.cgPath)
         }
         // In this view and not in the table, where the preview would be upside down.
         let target = UIPreviewTarget(container: self, center: convert(CGPoint(x: part.midX, y: part.midY), from: cell.contentView))
@@ -430,9 +424,6 @@ final class MessageTableView: UIView, UITableViewDelegate {
 
     // TEMPORARY, only to measure.
     static var log: (String) -> Void = { _ in }
-    static var hasRoom = true
-    static var isRounded = true
-    static var isCompound = false
 }
 
 /// What a cell shows.
@@ -447,8 +438,6 @@ private struct RowContent: View {
                 // With its own id, or a reused cell would show the picture of the row it had before.
                 .id(view.row.id)
                 .fixedSize(horizontal: false, vertical: true)
-                // At the top, also while a menu keeps the row lower or higher than this.
-                .frame(minHeight: isOnlyMeasured ? nil : 0, maxHeight: isOnlyMeasured ? nil : .infinity, alignment: .top)
                 .dynamicTypeSize(textSize)
                 .environment(\.isOnlyMeasured, isOnlyMeasured)
         }
@@ -464,15 +453,9 @@ private final class RowCell: UITableViewCell {
     }
 
     private let host = UIHostingController(rootView: RowContent())
-    /// The view around it. It is as large as the row, or as the part of it that a menu lifts: iOS 26 puts any other part in
-    /// the wrong place.
+    /// The view around it. It is as large as the row, or as the part of the row that a menu lifts. iOS 26 can only put whole
+    /// views back in the right place.
     let lifted = UIView()
-
-    /// The table clips a row while it changes its height, which would cut off a new reaction.
-    override var clipsToBounds: Bool {
-        get { super.clipsToBounds }
-        set {}
-    }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -492,6 +475,7 @@ private final class RowCell: UITableViewCell {
     }
 
     func putBack() { lift(contentView.bounds) }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Not used in a storyboard") }
 

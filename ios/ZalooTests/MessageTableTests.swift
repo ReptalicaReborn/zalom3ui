@@ -206,31 +206,51 @@ final class MessageTableTests: XCTestCase {
         }
     }
 
-    func testANewReactionShowsAtOnceButItsRowGrowsOnlyWhenTheMenuIsGone() throws {
+    func testALiftedMessageChangesOnceItIsBack() throws {
         view.menu = { _ in UIMenu() }
         view.show([message(159, text: "Một"), message(160, text: "Hai")])
         settle()
         let height = try frame(of: "160").height
         let configuration = try XCTUnwrap(longPress("160") { $0.midX }), closing = Animator()
+        let lifted = try XCTUnwrap(
+            view.tableView(view.table, previewForHighlightingContextMenuWithConfiguration: configuration)
+        ).view
         view.tableView(view.table, willDisplayContextMenu: configuration, animator: nil)
         view.tableView(view.table, willEndContextMenuInteraction: configuration, animator: closing)
-        let lifted = try XCTUnwrap(
-            view.tableView(view.table, previewForDismissingContextMenuWithConfiguration: configuration)
-        ).view
-
-        view.show([message(159, text: "Một"), message(160, text: "Hai", reactions: [heart])])
+        view.show([
+            message(159, text: "Một", reactions: [heart]), message(160, text: "Hai", reactions: [heart]),
+            message(161, text: "Ba"),
+        ])
         settle()
-        XCTAssertEqual(try frame(of: "160").height, height)
-        XCTAssertEqual(try XCTUnwrap(scroll.bubbles["160"]).minY, 8, accuracy: 1)
-        let reaction = try XCTUnwrap(scroll.reactions["160"])
-        XCTAssertTrue(lifted.frame.contains(reaction), "\(reaction) is cut off by \(lifted.frame)")
+        XCTAssertEqual(try frame(of: "160").height, height, "The menu isn't gone yet")
+        XCTAssertNotNil(scroll.reactions["159"], "The others don't wait")
+        XCTAssertEqual(try bottom(of: "161"), 712, accuracy: 1)
 
         closing.completions.forEach { $0() }
         settle()
-        XCTAssertEqual(try frame(of: "160").height, reaction.maxY, accuracy: 1)
-        XCTAssertEqual(try frame(of: "160").maxY, 712, accuracy: 1)
-        XCTAssertEqual(try XCTUnwrap(scroll.bubbles["160"]).minY, 8, accuracy: 1)
+        XCTAssertGreaterThan(try frame(of: "160").height, height)
         XCTAssertTrue(isSame(place(of: lifted), try frame(of: "160")), "The row is whole again")
+        XCTAssertEqual(try bottom(of: "161"), 712, accuracy: 1)
+    }
+
+    func testTheMessagesStayWhereTheyAreWhileAMenuHidesTheKeyboard() throws {
+        view.menu = { _ in UIMenu() }
+        show(100...160)
+        view.covered.bottom = 380
+        settle()
+        XCTAssertEqual(try bottom(of: "160"), 412, accuracy: 1)
+        let configuration = try XCTUnwrap(longPress("160") { $0.midX }), closing = Animator()
+        view.tableView(view.table, willDisplayContextMenu: configuration, animator: nil)
+        view.covered.bottom = 80
+        XCTAssertEqual(try bottom(of: "160"), 412, accuracy: 1)
+        view.tableView(view.table, willEndContextMenuInteraction: configuration, animator: closing)
+        view.covered.bottom = 430
+        XCTAssertEqual(try bottom(of: "160"), 362, accuracy: 1, "It came back, with a quote above the message field")
+        view.covered.bottom = 80
+        XCTAssertEqual(try bottom(of: "160"), 362, accuracy: 1)
+        closing.completions.forEach { $0() }
+        settle()
+        XCTAssertEqual(try bottom(of: "160"), 712, accuracy: 1, "It didn't come back")
     }
 
     func testAMessageThatComesTwiceIsShownOnce() throws {

@@ -56,26 +56,22 @@ final class MenuTimesTests: XCTestCase {
         defer { MessageTableView.log = { _ in } }
         for (row, id) in chat.rows.reversed().prefix(4).enumerated() { print("Row \(row): \(id.id)") }
 
-        typealias Step = (
-            name: String, row: Int, keyboard: Bool, room: Bool, rounded: Bool, compound: Bool, slow: Bool, heart: Bool
-        )
+        typealias Step = (name: String, row: Int, keyboard: Bool, slow: Bool, choice: String)
         let steps: [Step] = [
-            ("1 nothing chosen, exact", 0, false, false, true, false, true, false),
-            ("2 heart, with room", 0, false, true, true, false, true, true),
-            ("3 heart off", 0, false, true, true, false, true, true),
-            ("4 heart, exact", 0, false, false, true, false, true, true),
-            ("5 with a heart, compound path, nothing", 0, false, true, true, true, true, false),
-            ("6 with a heart, true outline, heart off", 0, false, true, false, false, true, true),
-            ("7 heart, with room, keyboard", 0, true, true, true, false, true, true),
-            ("8 heart off, keyboard, normal speed", 0, true, true, true, false, false, true),
-            ("9 heart, with room, keyboard, normal speed", 0, true, true, true, false, false, true),
-            ("10 heart on my message, with room", 2, false, true, true, false, true, true),
+            ("1 nothing", 0, false, true, ""),
+            ("2 heart", 0, false, true, "heart"),
+            ("3 nothing, with a heart", 0, false, true, ""),
+            ("4 heart off, keyboard", 0, true, true, "heart"),
+            ("5 heart, keyboard", 0, true, true, "heart"),
+            ("6 heart off, keyboard, normal speed", 0, true, false, "heart"),
+            ("7 heart, keyboard, normal speed", 0, true, false, "heart"),
+            ("8 reply, keyboard", 0, true, true, "reply"),
+            ("9 reply, no keyboard before", 0, false, true, "reply"),
+            ("10 heart on my message", 2, false, true, "heart"),
+            ("11 nothing, my message with a heart, keyboard", 2, true, true, ""),
         ]
         for step in steps {
             watched = IndexPath(row: step.row, section: 0)
-            MessageTableView.hasRoom = step.room
-            MessageTableView.isRounded = step.rounded
-            MessageTableView.isCompound = step.compound
             _ = step.keyboard ? field.becomeFirstResponder() : field.resignFirstResponder()
             try await Task.sleep(for: .seconds(2))
             timeline.begin("OPEN: \(step.name)")
@@ -85,17 +81,25 @@ final class MenuTimesTests: XCTestCase {
             if step.slow { slowMotion(true, in: scene) }
             timeline.begin("CLOSE: \(step.name)")
             isClosed = false
+            var chosen: ChatMessage?
+            if case .message(let message, _, _)? = chat.rows.reversed().dropFirst(step.row).first { chosen = message }
+            // What the app does itself happens at once.
+            if step.choice == "reply" {
+                chat.quoting = chosen
+                field.becomeFirstResponder()
+            }
             interaction.dismissMenu()
             // An answer from Zalo takes a moment.
             try await Task.sleep(for: .seconds(step.slow ? 1.5 : 0.15))
-            if step.heart, case .message(let message, _, _)? = chat.rows.reversed().dropFirst(step.row).first {
+            if step.choice == "heart", let chosen {
                 timeline.note("HEART")
-                chat.react(.heart, to: message)
+                chat.react(.heart, to: chosen)
             }
             for _ in 0..<600 where !isClosed { try await Task.sleep(for: .seconds(0.1)) }
             try await Task.sleep(for: .seconds(step.slow ? 5 : 2))
             timeline.end()
             slowMotion(false, in: scene)
+            chat.quoting = nil
         }
         print(timeline.lines.joined(separator: "\n"))
     }
