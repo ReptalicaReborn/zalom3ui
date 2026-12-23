@@ -15,8 +15,8 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: Mac to run the app on (macos-15-intel has iOS 18, xcode-27 has iOS 27)
-        default: macos-26-intel
+        description: Mac to run the app on (macos-15-intel has iOS 18; macos-26-intel is slow, for when no macos-26 is free)
+        default: macos-26
       xcode:
         description: Xcode there, like 26.3 (empty takes the default)
       device:
@@ -32,8 +32,8 @@ jobs:
     # A pull request from a branch of this repository already ran for its push. Trying one test or another Mac needs no new IPA.
     if: >
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
-      && (inputs.runner || 'macos-26-intel') == 'macos-26-intel' && !inputs.test
-    runs-on: macos-26-intel
+      && (inputs.runner || 'macos-26') == 'macos-26' && !inputs.test
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -68,7 +68,7 @@ jobs:
 
   simulator:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 60
     env:
       XCODE: ${{ inputs.xcode }}
@@ -107,7 +107,7 @@ jobs:
         run: >
           xcodebuild build-for-testing -quiet -project ios/Zaloo.xcodeproj -scheme Zaloo
           -destination "id=$DEVICE" -derivedDataPath build
-      # Not while the app compiles: these Macs are too slow for both.
+      # Not while the app compiles: an Intel Mac is too slow for both.
       - name: Start the simulator
         run: xcrun simctl bootstatus "$DEVICE" -b
       - name: Unit tests
@@ -142,7 +142,7 @@ jobs:
           kill -INT "$recorder" && wait "$recorder" || true
           cp "$(xcrun simctl get_app_container "$DEVICE" com.zalom3ui.app data)/Library/Application Support/Zaloo/zaloo.log" \
             screens/core.log || true
-          # Only now: these Macs are too slow to write it down all the time.
+          # Only now: an Intel Mac is too slow to write it down all the time.
           [ "$result" = 0 ] || xcrun simctl spawn "$DEVICE" log show --style compact --last 40m \
             --predicate 'process == "Zaloo" && subsystem != "com.apple.dt.xctest"' > screens/app.log || true
           exit "$result"
