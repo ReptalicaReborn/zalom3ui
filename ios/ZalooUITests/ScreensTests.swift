@@ -62,7 +62,7 @@ final class ScreensTests: XCTestCase {
         let hit = anything(containing: "Cậu đến Đà Nẵng chưa?")
         XCTAssertTrue(hit.waitForExistence(timeout: patience))
         shoot("search")
-        hit.tap()
+        openChat(hit)
         XCTAssertTrue(message("Cậu đến Đà Nẵng chưa?").waitForExistence(timeout: patience))
         eventually { self.isReadable(self.message("Cậu đến Đà Nẵng chưa?")) }
         shoot("search-hit")
@@ -109,7 +109,7 @@ final class ScreensTests: XCTestCase {
         XCTAssertTrue(message("Gửi thêm ảnh cho mình xem với nhé!").waitForExistence(timeout: patience))
         for page in 1...7 {
             app.swipeDown()
-            waitUntilStill()
+            waitUntilStill(middle)
             let before = middle()
             Thread.sleep(forTimeInterval: 0.7)
             XCTAssertEqual(before, middle(), "The chat moved after swipe \(page)")
@@ -211,7 +211,16 @@ final class ScreensTests: XCTestCase {
 
     private func open(_ chat: String) {
         XCTAssertTrue(row(chat).waitForExistence(timeout: patience), "No chat \(chat)")
-        row(chat).tap()
+        openChat(row(chat))
+    }
+
+    /// Taps what opens a chat, then only looks at the screen until the chat is there. When a test asks the app something
+    /// while the first chat slides in, the app can stand still for minutes on a slow Mac.
+    private func openChat(_ link: XCUIElement) {
+        let before = header()
+        link.tap()
+        eventually { self.header() != before }
+        waitUntilStill(header, for: 1, atMost: patience)
     }
 
     private func goBack() {
@@ -277,14 +286,21 @@ final class ScreensTests: XCTestCase {
 
     /// Whether a photo fills the screen from side to side. In a chat, there is little but background on the right, which
     /// makes a tiny file.
-    private func isPhotoOpen() -> Bool { (middle(0.8...0.9)?.count ?? 0) > 40_000 }
+    private func isPhotoOpen() -> Bool { (pixels(x: 0.8...0.9, y: 0.35...0.65)?.count ?? 0) > 40_000 }
 
-    /// The pixels in the middle of the screen, without the scroll bar.
-    private func middle(_ part: ClosedRange<CGFloat> = 0...0.9) -> Data? {
-        guard let image = app.screenshot().image.cgImage else { return nil }
+    /// The middle of the screen, without the scroll bar.
+    private func middle() -> Data? { pixels(x: 0...0.9, y: 0.35...0.65) }
+
+    /// The title of the chats or who a chat is with, without the clock above.
+    private func header() -> Data? { pixels(x: 0...1, y: 0.075...0.12) }
+
+    /// What a part of the screen looks like. This asks the app nothing.
+    private func pixels(x: ClosedRange<CGFloat>, y: ClosedRange<CGFloat>) -> Data? {
+        guard let image = XCUIScreen.main.screenshot().image.cgImage else { return nil }
         let (width, height) = (CGFloat(image.width), CGFloat(image.height))
         let area = CGRect(
-            x: width * part.lowerBound, y: height * 0.35, width: width * (part.upperBound - part.lowerBound), height: height * 0.3
+            x: width * x.lowerBound, y: height * y.lowerBound,
+            width: width * (x.upperBound - x.lowerBound), height: height * (y.upperBound - y.lowerBound)
         )
         return image.cropping(to: area).flatMap { UIImage(cgImage: $0).pngData() }
     }
@@ -295,27 +311,31 @@ final class ScreensTests: XCTestCase {
             data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
             bitmapInfo: CGImageAlphaInfo.none.rawValue
         )
-        guard let context, let image = app.screenshot().image.cgImage else { return .nan }
+        guard let context, let image = XCUIScreen.main.screenshot().image.cgImage else { return .nan }
         context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         return Double(context.data?.load(as: UInt8.self) ?? 0) / 255
     }
 
-    /// Waits for the end of a movement. Not forever: some things on screen never stand still.
-    private func waitUntilStill() {
-        var last = middle()
-        for _ in 0..<20 {
+    /// Waits until a part of the screen has stood still for a while. Not forever: some things never do.
+    private func waitUntilStill(_ part: () -> Data?, for time: Double = 0, atMost limit: Double = 10) {
+        let end = Date(timeIntervalSinceNow: limit)
+        var last = part(), since = Date()
+        while Date() < end {
             Thread.sleep(forTimeInterval: 0.15)
-            let now = middle()
-            if now == last { return }
-            last = now
+            let now = part()
+            if now != last {
+                (last, since) = (now, Date())
+            } else if Date().timeIntervalSince(since) >= time {
+                return
+            }
         }
     }
 
     /// Takes a picture once nothing moves any more.
     private func shoot(_ name: String) {
         Thread.sleep(forTimeInterval: 0.6)
-        waitUntilStill()
+        waitUntilStill(middle)
         save(name)
     }
 

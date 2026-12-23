@@ -112,12 +112,9 @@ final class MessageTableView: UIView, UITableViewDelegate {
     /// Measures rows and is never on screen.
     private let ruler = RowCell(style: .default, reuseIdentifier: nil)
     private var isGoingToNewest = false
-    private var isMenuClosing = false
-    // TEMPORARY, only to measure.
-    static var log: (String) -> Void = { _ in }
-    static var showsAtOnce = false
-    /// The newest rows, if they came while a menu was closing.
-    private var waiting: [ChatRow]?
+    /// The messages that a menu has lifted out of their rows. Those rows keep their height, or it would look as if the message
+    /// jumped when it is put back.
+    private var lifted: Set<String> = []
 
     private static let cell = "cell"
     private static let upsideDown = CGAffineTransform(scaleX: 1, y: -1)
@@ -175,19 +172,12 @@ final class MessageTableView: UIView, UITableViewDelegate {
 
     /// Shows `new`, oldest first.
     func show(_ new: [ChatRow]) {
-        // A message that grows now, with a new reaction for example, would be cut off until its menu is gone.
-        if isMenuClosing, !Self.showsAtOnce {
-            if waiting == nil { Self.log("NEW ROWS WAIT") }
-            waiting = new
-            return
-        }
         // The newest first, and no row twice: the table would crash.
         var ids = Set<String>()
         let new = new.reversed().filter { ids.insert($0.id).inserted }
         let old = source.snapshot().itemIdentifiers
         let fresh = Set(new.filter { rows[$0.id] != $0 }.map(\.id))
         guard new.map(\.id) != old || !fresh.isEmpty else { return }
-        Self.log("NEW ROWS SHOWN")
 
         let isAtNewest = isAtNewest
         let changed = fresh.filter { rows[$0] != nil }
@@ -200,7 +190,7 @@ final class MessageTableView: UIView, UITableViewDelegate {
         let place = isGoingToNewest ? nil : findPlace { ids.contains($0) }
 
         rows = Dictionary(uniqueKeysWithValues: new.map { ($0.id, $0) })
-        for id in fresh { heights[id] = nil }
+        for id in fresh.subtracting(lifted) { heights[id] = nil }
         if let place { measure(upTo: place.id, in: new.map(\.id)) }
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
@@ -239,7 +229,10 @@ final class MessageTableView: UIView, UITableViewDelegate {
     private func cell(_ id: String, at path: IndexPath) -> UITableViewCell {
         let cell = table.dequeueReusableCell(withIdentifier: Self.cell, for: path)
         cell.transform = Self.upsideDown
-        if let row = rows[id] { (cell as? RowCell)?.content = rowContent(row) }
+        if let row = rows[id], let cell = cell as? RowCell {
+            cell.content = rowContent(row)
+            if !lifted.contains(id) { cell.putBack() }
+        }
         return cell
     }
 
@@ -367,44 +360,79 @@ final class MessageTableView: UIView, UITableViewDelegate {
     func tableView(
         _ tableView: UITableView, previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration
     ) -> UITargetedPreview? {
-        Self.log("ASKED WHERE THE MESSAGE GOES")
-        return preview(configuration)
+        preview(configuration, hasRoom: Self.hasRoom)
+    }
+
+    func tableView(
+        _ tableView: UITableView, willDisplayContextMenu configuration: UIContextMenuConfiguration,
+        animator: (any UIContextMenuInteractionAnimating)?
+    ) {
+        if let id = configuration.identifier as? String { lifted.insert(id) }
     }
 
     func tableView(
         _ tableView: UITableView, willEndContextMenuInteraction configuration: UIContextMenuConfiguration,
         animator: (any UIContextMenuInteractionAnimating)?
     ) {
-        guard let animator else { return }
-        isMenuClosing = true
+        guard let id = configuration.identifier as? String else { return }
         Self.log("MENU STARTS TO CLOSE")
-        animator.addCompletion { [weak self] in
-            guard let self else { return }
-            Self.log("MENU IS CLOSED")
-            isMenuClosing = false
-            if let waiting { show(waiting) }
-            waiting = nil
-        }
+        guard let animator else { return putBack(id) }
+        animator.addCompletion { [weak self] in self?.putBack(id) }
     }
 
-    /// The bubble with its reactions, not its whole row.
-    private func preview(_ configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
-        guard let id = configuration.identifier as? NSString as String?, let bubble = scroll.bubbles[id],
+    /// The message is back in its row, which now gets the height it needs.
+    private func putBack(_ id: String) {
+        Self.log("MENU IS CLOSED")
+        lifted.remove(id)
+        if let path = source.indexPath(for: id) { (table.cellForRow(at: path) as? RowCell)?.putBack() }
+        heights[id] = nil
+        // The table asks for the heights again.
+        table.performBatchUpdates(nil)
+    }
+
+    /// The bubble with its reactions, not its whole row. With `hasRoom`, a first reaction can still be added below it.
+    private func preview(_ configuration: UIContextMenuConfiguration, hasRoom: Bool = false) -> UITargetedPreview? {
+        guard let id = configuration.identifier as? String, let bubble = scroll.bubbles[id],
               case .message(let message, let isFirst, let isLast)? = rows[id],
-              let path = source.indexPath(for: id), let row = table.cellForRow(at: path)?.contentView else { return nil }
-        // Exactly: iOS 26 leaves everything bright that is inside.
-        var outline = Bubble.shape(isMine: message.isSelf, isFirst: isFirst, isLast: isLast).path(in: bubble)
+              let path = source.indexPath(for: id), let cell = table.cellForRow(at: path) as? RowCell else { return nil }
+        var outline = Bubble.shape(isMine: message.isSelf, isFirst: isFirst, isLast: isLast).path(in: bubble), room: CGFloat = 0
         if !message.reactions.isEmpty, let reactions = scroll.reactions[id] {
             outline = outline.union(Capsule().path(in: reactions))
+        } else if hasRoom {
+            room = UIFont.preferredFont(forTextStyle: .caption1).lineHeight
         }
-        let visible = UIBezierPath(cgPath: outline.cgPath)
+        // As much above as below, so that the middle stays where it is.
+        let part = outline.boundingRect.insetBy(dx: 0, dy: -room)
+        cell.lift(part)
+        outline = outline.offsetBy(dx: -part.minX, dy: -part.minY)
         let parameters = UIPreviewParameters()
         parameters.backgroundColor = .clear
-        parameters.visiblePath = visible
-        // The middle of what is visible. In this view and not in the table, where the preview would be upside down.
-        let center = convert(CGPoint(x: visible.bounds.midX, y: visible.bounds.midY), from: row)
-        return UITargetedPreview(view: row, parameters: parameters, target: UIPreviewTarget(container: self, center: center))
+        if #available(iOS 26, *), Self.isRounded {
+            // It leaves the chat bright inside the path. Of any other shape it takes the outer rectangle.
+            parameters.visiblePath = UIBezierPath(roundedRect: cell.lifted.bounds, cornerRadius: 19)
+            if Self.isCompound, !message.reactions.isEmpty, let reactions = scroll.reactions[id] {
+                let path = UIBezierPath(roundedRect: bubble.offsetBy(dx: -part.minX, dy: -part.minY), cornerRadius: 19)
+                path.append(UIBezierPath(
+                    roundedRect: reactions.offsetBy(dx: -part.minX, dy: -part.minY), cornerRadius: reactions.height / 2
+                ))
+                parameters.visiblePath = path
+            }
+        } else if room > 0 {
+            parameters.visiblePath = UIBezierPath(rect: cell.lifted.bounds)
+            parameters.shadowPath = UIBezierPath(cgPath: outline.cgPath)
+        } else {
+            parameters.visiblePath = UIBezierPath(cgPath: outline.cgPath)
+        }
+        // In this view and not in the table, where the preview would be upside down.
+        let target = UIPreviewTarget(container: self, center: convert(CGPoint(x: part.midX, y: part.midY), from: cell.contentView))
+        return UITargetedPreview(view: cell.lifted, parameters: parameters, target: target)
     }
+
+    // TEMPORARY, only to measure.
+    static var log: (String) -> Void = { _ in }
+    static var hasRoom = true
+    static var isRounded = true
+    static var isCompound = false
 }
 
 /// What a cell shows.
@@ -419,6 +447,8 @@ private struct RowContent: View {
                 // With its own id, or a reused cell would show the picture of the row it had before.
                 .id(view.row.id)
                 .fixedSize(horizontal: false, vertical: true)
+                // At the top, also while a menu keeps the row lower or higher than this.
+                .frame(minHeight: isOnlyMeasured ? nil : 0, maxHeight: isOnlyMeasured ? nil : .infinity, alignment: .top)
                 .dynamicTypeSize(textSize)
                 .environment(\.isOnlyMeasured, isOnlyMeasured)
         }
@@ -434,17 +464,34 @@ private final class RowCell: UITableViewCell {
     }
 
     private let host = UIHostingController(rootView: RowContent())
+    /// The view around it. It is as large as the row, or as the part of it that a menu lifts: iOS 26 puts any other part in
+    /// the wrong place.
+    let lifted = UIView()
+
+    /// The table clips a row while it changes its height, which would cut off a new reaction.
+    override var clipsToBounds: Bool {
+        get { super.clipsToBounds }
+        set {}
+    }
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundConfiguration = .clear()
         host.safeAreaRegions = []
         host.view.backgroundColor = .clear
-        host.view.frame = contentView.bounds
-        host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        contentView.addSubview(host.view)
+        for view in [lifted, host.view!] { view.autoresizingMask = [.flexibleWidth, .flexibleHeight] }
+        lifted.addSubview(host.view)
+        contentView.addSubview(lifted)
+        putBack()
     }
 
+    /// What the cell shows stays where it is.
+    func lift(_ part: CGRect) {
+        lifted.frame = part
+        host.view.frame = contentView.bounds.offsetBy(dx: -part.minX, dy: -part.minY)
+    }
+
+    func putBack() { lift(contentView.bounds) }
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Not used in a storyboard") }
 
