@@ -12,9 +12,12 @@ final class ChatScreenTests: XCTestCase {
         await eventually("the sample chats") { app.screen == .chats && !app.threads.isEmpty }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
-        window.rootViewController = UIHostingController(rootView: ChatListScreen(app: app) {})
+        let screen = UIHostingController(rootView: ChatListScreen(app: app) {})
+        window.rootViewController = screen
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
+        await eventually("the chat list is on screen") { screen.navigation != nil }
+        let navigation = try XCTUnwrap(screen.navigation)
 
         let watch = HangWatch()
         var waits: [Double] = []
@@ -22,11 +25,12 @@ final class ChatScreenTests: XCTestCase {
             for thread in app.threads {
                 watch.reset()
                 app.path = [ChatRoute(ref: thread.ref)]
-                // At another moment of the animation each time.
-                try await Task.sleep(for: .milliseconds(300 * round))
-                await eventually("\(thread.name) is on screen") { window.messageTable?.table.visibleCells.isEmpty == false }
-                app.path = []
-                await eventually("the chat list is back") { window.messageTable == nil }
+                await eventually("\(thread.name) is on screen") {
+                    window.messageTable?.table.visibleCells.isEmpty == false && navigation.transitionCoordinator == nil
+                }
+                // Like the back button.
+                navigation.popViewController(animated: true)
+                await eventually("the chat list is back") { window.messageTable == nil && app.path.isEmpty }
                 let longest = watch.longest
                 waits.append(longest)
                 // Up to 4 seconds are normal on the slow Macs that run these tests.
@@ -68,5 +72,11 @@ private final class HangWatch: @unchecked Sendable {
 private extension UIView {
     var messageTable: MessageTableView? {
         self as? MessageTableView ?? subviews.lazy.compactMap(\.messageTable).first
+    }
+}
+
+private extension UIViewController {
+    var navigation: UINavigationController? {
+        self as? UINavigationController ?? children.lazy.compactMap(\.navigation).first
     }
 }
