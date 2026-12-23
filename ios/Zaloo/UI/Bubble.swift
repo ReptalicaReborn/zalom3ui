@@ -1,16 +1,15 @@
 import SwiftUI
 
-/// One message with its bubble, reactions and menu.
+/// One message with its bubble and reactions.
 struct MessageRow: View {
     var message: ChatMessage
     var isFirst: Bool
     var isLast: Bool
-    var chat: ChatModel
     /// Groups: the sender's picture, known for friends.
     var senderPicture = ""
+    var scroll: ChatScroll
     /// Scrolls to the message with this id.
     var jump: (String) -> Void
-    var confirm: (MessageAction) -> Void
 
     private var isMine: Bool { message.isSelf }
 
@@ -18,12 +17,14 @@ struct MessageRow: View {
         HStack(alignment: .bottom, spacing: 6) {
             if isMine {
                 Spacer(minLength: 48)
-            } else if chat.ref.kind == .group {
+            } else if message.threadKind == .group {
                 Avatar(name: message.fromName, picture: senderPicture, ref: message.sender, size: 30).opacity(isLast ? 1 : 0)
             }
             VStack(alignment: isMine ? .trailing : .leading, spacing: 0) {
                 Bubble(message: message, isFirst: isFirst, isLast: isLast, jump: jump)
-                    .contextMenu { MessageMenu(message: message, chat: chat, confirm: confirm) }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ChatScroll.row)) } action: { frame in
+                        scroll.bubbles[message.id] = frame
+                    }
                 if !message.reactions.isEmpty {
                     Reactions(reactions: message.reactions).padding(.horizontal, 10).padding(.top, -7)
                 }
@@ -65,14 +66,12 @@ struct Bubble: View {
                 Sticker(url: attachment.pictureURL)
                 BubbleFooter(message: message, backdrop: .chatBackground).foregroundStyle(.secondary)
             }
-            .contentShape(.contextMenuPreview, .rect(cornerRadius: 16))
         } else {
             content
                 .foregroundStyle(isMine ? Color.white : Color.primary)
                 .tint(isMine ? Color.white : Color.accentColor)
                 .background(fill)
                 .clipShape(shape)
-                .contentShape(.contextMenuPreview, shape)
         }
     }
 
@@ -286,32 +285,31 @@ enum MessageAction: Identifiable {
     }
 }
 
-/// The menu of a long press.
-private struct MessageMenu: View {
-    var message: ChatMessage
-    var chat: ChatModel
-    var confirm: (MessageAction) -> Void
-
-    var body: some View {
-        if !message.recalled {
-            ControlGroup {
-                ForEach(QuickReaction.allCases) { reaction in
-                    Button { chat.react(reaction, to: message) } label: {
-                        Label { Text(verbatim: reaction.rawValue) } icon: { Image(uiImage: reaction.picture) }
-                    }
-                }
-            }
-            .controlGroupStyle(.palette)
-            Button("Reply", systemImage: "arrowshape.turn.up.left") { chat.quoting = message }
-            if let text = message.copyText {
-                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
-            }
-            if message.isSelf {
-                Button("Recall for everyone", systemImage: "arrow.uturn.backward", role: .destructive) { confirm(.recall(message)) }
+/// The menu of a long press on a message.
+@MainActor
+func messageMenu(_ message: ChatMessage, chat: ChatModel, confirm: @escaping (MessageAction) -> Void) -> UIMenu {
+    func item(_ title: String, _ icon: String, _ attributes: UIMenuElement.Attributes = [], action: @escaping () -> Void) -> UIAction {
+        UIAction(title: title, image: UIImage(systemName: icon), attributes: attributes) { _ in action() }
+    }
+    var items: [UIMenuElement] = []
+    if !message.recalled {
+        let reactions = QuickReaction.allCases.map { reaction in
+            let isMine = message.reactions.contains { $0.mine && $0.key == reaction.rawValue }
+            return UIAction(title: reaction.rawValue, image: reaction.picture, state: isMine ? .on : .off) { _ in
+                chat.react(reaction, to: message)
             }
         }
-        Button("Delete for me", systemImage: "trash", role: .destructive) { confirm(.delete(message)) }
+        items.append(UIMenu(options: [.displayInline, .displayAsPalette], children: reactions))
+        items.append(item("Reply", "arrowshape.turn.up.left") { chat.quoting = message })
+        if let text = message.copyText {
+            items.append(item("Copy", "doc.on.doc") { UIPasteboard.general.string = text })
+        }
+        if message.isSelf {
+            items.append(item("Recall for everyone", "arrow.uturn.backward", .destructive) { confirm(.recall(message)) })
+        }
     }
+    items.append(item("Delete for me", "trash", .destructive) { confirm(.delete(message)) })
+    return UIMenu(children: items)
 }
 
 private extension QuickReaction {

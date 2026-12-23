@@ -78,6 +78,9 @@ final class ScreensTests: XCTestCase {
         let field = element("message-field")
         field.tap()
         field.typeText("Ok! Tối nay mình gửi nhé")
+        // The messages move up with the keyboard.
+        let newest = message("Gửi thêm ảnh cho mình xem với nhé!")
+        eventually { newest.isHittable && newest.frame.maxY < field.frame.minY }
         shoot("chat-writing")
         tap("Send")
         XCTAssertTrue(message("Ok! Tối nay mình gửi nhé").waitForExistence(timeout: 5))

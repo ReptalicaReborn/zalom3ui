@@ -1,4 +1,3 @@
-import QuickLook
 import SwiftUI
 
 /// A photo, GIF or video that fills the width of its bubble. A tap opens it.
@@ -7,7 +6,6 @@ struct Picture: View {
 
     @State private var failed = false
     @State private var isOpening = false
-    @State private var preview: URL?
 
     var body: some View {
         Button(action: open) {
@@ -44,7 +42,6 @@ struct Picture: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(attachment.pictureKind == .video ? "Video" : "Photo")
-        .quickLookPreview($preview)
     }
 
     @ViewBuilder
@@ -66,8 +63,9 @@ struct Picture: View {
         }
         isOpening = true
         Task {
-            preview = try? await MediaStore.shared.file(url, name: "Photo")
-            failed = preview == nil
+            let file = try? await MediaStore.shared.file(url, name: "Photo")
+            if let file { openFile(file) }
+            failed = file == nil
             isOpening = false
         }
     }
@@ -98,7 +96,6 @@ struct AttachmentCard: View {
 
     @Environment(\.openURL) private var openURL
     @State private var isOpening = false
-    @State private var preview: URL?
 
     var body: some View {
         switch attachment.kind {
@@ -107,8 +104,7 @@ struct AttachmentCard: View {
         case "link", "embed":
             linkCard
         case "file":
-            row("doc.fill", attachment.title ?? "File", fileDetails, isBusy: isOpening) { openFile() }
-                .quickLookPreview($preview)
+            row("doc.fill", attachment.title ?? "File", fileDetails, isBusy: isOpening) { download() }
         case "location":
             row("mappin.and.ellipse", attachment.title ?? "Location", attachment.description) { open(attachment.link) }
         case "contact":
@@ -212,12 +208,12 @@ struct AttachmentCard: View {
         if let url { openURL(url) }
     }
 
-    /// Downloads the file and shows it; Quick Look can also share and save it.
-    private func openFile() {
+    /// Downloads the file and shows it.
+    private func download() {
         guard let url = attachment.mediaURL, !isOpening else { return }
         isOpening = true
         Task {
-            preview = try? await MediaStore.shared.file(url, name: attachment.title?.nonBlank ?? "File")
+            if let file = try? await MediaStore.shared.file(url, name: attachment.title?.nonBlank ?? "File") { openFile(file) }
             isOpening = false
         }
     }

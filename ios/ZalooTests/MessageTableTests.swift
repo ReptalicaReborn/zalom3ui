@@ -1,0 +1,143 @@
+import XCTest
+@testable import Zaloo
+
+/// The message list on a real screen: what the user is reading must not move, whatever else happens in the chat.
+@MainActor
+final class MessageTableTests: XCTestCase {
+    private var window: UIWindow!
+    private var view: MessageTableView!
+    private let scroll = ChatScroll()
+
+    override func setUp() async throws {
+        let app = AppModel(core: SampleCore(), isSample: true)
+        let chat = ChatModel(ref: ThreadRef(kind: .user, id: "1"), app: app)
+        view = MessageTableView(scroll: scroll)
+        view.content = { [scroll] in ChatRowView(row: $0, app: app, chat: chat, scroll: scroll) { _ in } }
+        view.covered = UIEdgeInsets(top: 100, left: 0, bottom: 80, right: 0)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+        view.frame = window.bounds
+        window.addSubview(view)
+        window.isHidden = false
+    }
+
+    override func tearDown() async throws {
+        window.isHidden = true
+    }
+
+    func testOpensAtTheNewestMessage() throws {
+        show(100...160)
+        XCTAssertEqual(try bottom(of: "160"), 712, accuracy: 1, "Right above what the message field covers")
+        XCTAssertTrue(scroll.isAtNewest)
+    }
+
+    func testOlderMessagesDontMoveTheOthers() throws {
+        show(100...160)
+        let id = try scrollUp()
+        let before = try bottom(of: id)
+        show(40...160)
+        XCTAssertEqual(try bottom(of: id), before, accuracy: 1)
+        settle()
+        XCTAssertEqual(try bottom(of: id), before, accuracy: 1)
+        XCTAssertFalse(scroll.isAtNewest)
+    }
+
+    func testNewMessagesDontMoveTheOthersWhileReadingFurtherUp() throws {
+        show(100...160)
+        let id = try scrollUp()
+        let before = try bottom(of: id)
+        for newest in 161...165 { show(100...newest) }
+        XCTAssertEqual(try bottom(of: id), before, accuracy: 1)
+        settle()
+        XCTAssertEqual(try bottom(of: id), before, accuracy: 1)
+    }
+
+    func testNewMessagesPushTheOthersUpAtTheBottom() throws {
+        show(100...160)
+        show(100...161)
+        settle()
+        XCTAssertEqual(try bottom(of: "161"), 712, accuracy: 1)
+        XCTAssertLessThan(try bottom(of: "160"), 690)
+    }
+
+    func testMyOwnMessageScrollsToTheBottom() throws {
+        show(100...160)
+        _ = try scrollUp()
+        let mine = QueuedMessage(id: "mine", ref: ThreadRef(kind: .user, id: "1"), text: "Hi", ts: 1_700_100_000_000)
+        view.show(rows(100...160) + [.queued(mine)])
+        settle()
+        XCTAssertEqual(try bottom(of: "mine"), 712, accuracy: 1)
+        XCTAssertTrue(scroll.isAtNewest)
+    }
+
+    func testMovesWithTheKeyboard() throws {
+        show(100...160)
+        view.covered.bottom = 380
+        XCTAssertEqual(try bottom(of: "160"), 412, accuracy: 1)
+        view.covered.bottom = 80
+        XCTAssertEqual(try bottom(of: "160"), 712, accuracy: 1)
+
+        let id = try scrollUp()
+        let before = try bottom(of: id)
+        view.covered.bottom = 380
+        XCTAssertEqual(try bottom(of: id), before - 300, accuracy: 1)
+        view.covered.bottom = 80
+        XCTAssertEqual(try bottom(of: id), before, accuracy: 1)
+    }
+
+    func testScrollsToAMessage() throws {
+        show(1...160)
+        XCTAssertTrue(view.scroll(to: .message("20")))
+        settle()
+        let place = try frame(of: "20")
+        XCTAssertEqual(place.midY, (100 + 720) / 2, accuracy: 5, "In the middle between the bars")
+        XCTAssertFalse(view.scroll(to: .message("unknown")))
+    }
+
+    func testAMessageThatComesTwiceIsShownOnce() throws {
+        view.show(rows(1...5) + rows(3...5))
+        XCTAssertEqual(view.source.snapshot().numberOfItems, 5)
+    }
+
+    // MARK: Helpers
+
+    private func rows(_ ids: ClosedRange<Int>) -> [ChatRow] {
+        ids.map { id in
+            let text = String(repeating: "Tin nhắn số \(id). ", count: 1 + id * 7 % 11)
+            return .message(
+                ChatMessage(
+                    id: String(id), threadId: "1", threadKind: .user, fromId: "1", fromName: "Minh Anh", isSelf: id % 3 == 0,
+                    ts: 1_700_000_000_000 + id * 60_000, msgType: "webchat", text: text
+                ), first: true, last: true
+            )
+        }
+    }
+
+    private func show(_ ids: ClosedRange<Int>) {
+        view.show(rows(ids))
+        view.layoutIfNeeded()
+        view.table.layoutIfNeeded()
+    }
+
+    /// Scrolls to older messages. Returns the one that is then in the middle of the screen.
+    private func scrollUp() throws -> String {
+        view.table.contentOffset.y += 700
+        settle()
+        let middle = view.table.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), from: view)
+        return try XCTUnwrap(view.table.indexPathForRow(at: middle).flatMap { view.source.itemIdentifier(for: $0) })
+    }
+
+    /// Lets animations and layout end.
+    private func settle() {
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8))
+        view.table.layoutIfNeeded()
+    }
+
+    private func bottom(of id: String) throws -> CGFloat { try frame(of: id).maxY }
+
+    private func frame(of id: String) throws -> CGRect {
+        let path = try XCTUnwrap(view.source.indexPath(for: id))
+        return view.convert(view.table.rectForRow(at: path), from: view.table)
+    }
+}

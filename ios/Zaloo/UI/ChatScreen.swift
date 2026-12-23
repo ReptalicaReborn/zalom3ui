@@ -16,7 +16,7 @@ struct ChatScreen: View {
 
     var body: some View {
         let name = app.thread(chat.ref)?.name.nonBlank ?? "Chat"
-        MessageList(app: app, chat: chat, rows: chat.rows, place: route.place) { confirming = $0 }
+        MessageList(app: app, chat: chat, place: route.place) { confirming = $0 }
             .background(Color.chatBackground)
             .bottomBar { Composer(chat: chat) }
             .navigationTitle(Text(verbatim: name))
@@ -83,74 +83,101 @@ private struct ChatHeader: View {
 private struct MessageList: View {
     var app: AppModel
     var chat: ChatModel
-    var rows: [ChatRow]
     /// Where to scroll to first, when the chat was opened from a search.
     var place: ChatRoute.Place?
     var confirm: (MessageAction) -> Void
 
-    /// The row at the bottom of the screen.
-    @State private var bottomID: String?
-    @State private var highlightedID: String?
+    @State private var scroll = ChatScroll()
+    @State private var wentToPlace = false
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    if chat.hasOlder {
-                        // Not before the user has scrolled: opening the chat must not load page after page.
-                        ProgressView().padding().task(id: rows.first?.id) { if bottomID != nil { await chat.loadOlder() } }
-                    }
-                    ForEach(rows) { row in
-                        view(for: row) { id in Task { await show(id, proxy) } }
-                            .padding(.horizontal, 12)
-                            .background(Color.accentColor.opacity(row.id == highlightedID ? 0.18 : 0))
-                    }
-                }
-                .scrollTargetLayout()
-                .padding(.vertical, 8)
+        let rows = chat.rows
+        GeometryReader { screen in
+            let covered = screen.safeAreaInsets
+            MessageTable(
+                rows: rows, hasOlder: chat.hasOlder, covered: covered, scroll: scroll, target: scroll.target,
+                loadOlder: { Task { await chat.loadOlder() } }, menu: { messageMenu($0, chat: chat, confirm: confirm) }
+            ) { row in
+                ChatRowView(row: row, app: app, chat: chat, scroll: scroll) { id in Task { await show(id) } }
             }
-            .defaultScrollAnchor(.bottom)
-            .scrollPosition(id: $bottomID, anchor: .bottom)
-            .scrollDismissesKeyboard(.interactively)
-            .overlay {
-                if rows.isEmpty {
-                    if chat.isLoading {
-                        ProgressView()
-                    } else {
-                        ContentUnavailableView("No messages yet", systemImage: "bubble.left.and.bubble.right")
-                    }
+            // The messages fade out below the bars, which stay readable that way.
+            .overlay(alignment: .top) { fade(covered.top + 16, from: .top, to: .bottom) }
+            .overlay(alignment: .bottom) { fade(covered.bottom + 16, from: .bottom, to: .top) }
+            .ignoresSafeArea(edges: .vertical)
+        }
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .overlay {
+            if rows.isEmpty {
+                if chat.isLoading {
+                    ProgressView()
+                } else {
+                    ContentUnavailableView("No messages yet", systemImage: "bubble.left.and.bubble.right")
                 }
             }
-            .overlay(alignment: .bottomTrailing) {
-                if !isAtBottom(of: rows.last?.id) { jumpToLatest }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !scroll.isAtNewest {
+                Button("Newest message", systemImage: "chevron.down") { scroll.target = .newest }
+                    .labelStyle(.iconOnly)
+                    .font(.body.weight(.semibold))
+                    .secondaryButtonStyle()
+                    .buttonBorderShape(.circle)
+                    .controlSize(.large)
+                    .padding(12)
             }
-            .onChange(of: rows.last?.id) { oldLast, newLast in
-                // Follows the conversation, unless the user is reading further up. The first page just appears.
-                guard oldLast != nil else { return }
-                var isMine = false
-                if case .queued? = rows.last { isMine = true }
-                if isMine || isAtBottom(of: oldLast) { withAnimation(.snappy) { bottomID = newLast } }
-            }
-            .onChange(of: bottomID) {
-                // Loads the next page before the user gets there.
-                guard chat.hasOlder, let index = rows.firstIndex(where: { $0.id == bottomID }), index < 20 else { return }
-                Task { await chat.loadOlder() }
-            }
-            .task(id: chat.isLoading) {
-                guard let place, !chat.isLoading, highlightedID == nil else { return }
-                await show(place.id, ts: place.ts, proxy)
-            }
+        }
+        .task(id: chat.isLoading) {
+            guard let place, !chat.isLoading, !wentToPlace else { return }
+            wentToPlace = true
+            await show(place.id, ts: place.ts)
         }
     }
 
+    private func fade(_ height: CGFloat, from edge: UnitPoint, to end: UnitPoint) -> some View {
+        LinearGradient(
+            stops: [.init(color: .chatBackground, location: 0.6), .init(color: .chatBackground.opacity(0), location: 1)],
+            startPoint: edge, endPoint: end
+        )
+        .frame(height: height)
+        .allowsHitTesting(false)
+    }
+
+    /// Scrolls to a message and marks it for a moment.
+    private func show(_ id: String, ts: Int = 0) async {
+        guard await chat.load(backTo: id, ts: ts) else { return }
+        scroll.target = .message(id)
+        scroll.highlightedID = id
+        try? await Task.sleep(for: .seconds(1.5))
+        if scroll.highlightedID == id { scroll.highlightedID = nil }
+    }
+}
+
+/// One row of a conversation.
+struct ChatRowView: View {
+    var row: ChatRow
+    var app: AppModel
+    var chat: ChatModel
+    var scroll: ChatScroll
+    /// Scrolls to the message with this id.
+    var jump: (String) -> Void
+
+    var body: some View {
+        let isHighlighted = scroll.highlightedID == row.id
+        content
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 12)
+            .background(Color.accentColor.opacity(isHighlighted ? 0.18 : 0))
+            .animation(.easeInOut(duration: 0.3), value: isHighlighted)
+            .coordinateSpace(.named(ChatScroll.row))
+    }
+
     @ViewBuilder
-    private func view(for row: ChatRow, jump: @escaping (String) -> Void) -> some View {
+    private var content: some View {
         switch row {
         case .day(let ts):
             Text(verbatim: TimeText().day(ts))
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
                 .padding(.top, 16)
                 .padding(.bottom, 4)
         case .newMessages:
@@ -169,45 +196,17 @@ private struct MessageList: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
                 .background(Color.primary.opacity(0.05), in: .capsule)
-                .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
         case .message(let message, let isFirst, let isLast):
             MessageRow(
-                message: message, isFirst: isFirst, isLast: isLast, chat: chat,
-                senderPicture: app.thread(message.sender)?.avatar ?? "", jump: jump, confirm: confirm
+                message: message, isFirst: isFirst, isLast: isLast, senderPicture: app.thread(message.sender)?.avatar ?? "",
+                scroll: scroll, jump: jump
             )
         case .queued(let message):
             QueuedRow(message: message) { app.sendAgain(message) } delete: { app.outbox.remove(message.id) }
         case .typing(let name):
             TypingRow(name: name, showsName: chat.ref.kind == .group)
         }
-    }
-
-    private func isAtBottom(of last: String?) -> Bool {
-        bottomID == nil || bottomID == last
-    }
-
-    private var jumpToLatest: some View {
-        Button("Newest message", systemImage: "chevron.down") {
-            withAnimation(.snappy) { bottomID = rows.last?.id }
-        }
-        .labelStyle(.iconOnly)
-        .font(.body.weight(.semibold))
-        .secondaryButtonStyle()
-        .buttonBorderShape(.circle)
-        .controlSize(.large)
-        .padding(12)
-    }
-
-    /// Scrolls to a message and marks it for a moment.
-    private func show(_ id: String, ts: Int = 0, _ proxy: ScrollViewProxy) async {
-        guard await chat.load(backTo: id, ts: ts) else { return }
-        withAnimation(.snappy) {
-            proxy.scrollTo(id, anchor: .center)
-            highlightedID = id
-        }
-        try? await Task.sleep(for: .seconds(1.5))
-        withAnimation { highlightedID = nil }
     }
 }
 

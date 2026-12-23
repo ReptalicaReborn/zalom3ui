@@ -1,4 +1,5 @@
 import AVKit
+import QuickLook
 import SwiftUI
 
 extension AVAudioSession {
@@ -103,15 +104,43 @@ struct LoopingVideo: UIViewRepresentable {
     func updateUIView(_ view: PlayerView, context: Context) {}
 }
 
-/// Opens a video in the system player, over everything else.
+/// Opens a video in the system player.
 @MainActor
 func playVideo(_ url: URL) {
-    let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
-    guard var top = window?.rootViewController else { return }
-    while let presented = top.presentedViewController { top = presented }
     VoicePlayer.shared.stop()
     AVAudioSession.sharedInstance().playAloud()
     let controller = AVPlayerViewController()
     controller.player = AVPlayer(url: url)
-    top.present(controller, animated: true) { controller.player?.play() }
+    showOnTop(controller) { controller.player?.play() }
+}
+
+/// Shows a picture or a file in Quick Look, which can also share and save it.
+@MainActor
+func openFile(_ file: URL) {
+    showOnTop(FilePreview(file: file))
+}
+
+private final class FilePreview: QLPreviewController, QLPreviewControllerDataSource {
+    private let file: URL
+
+    init(file: URL) {
+        self.file = file
+        super.init(nibName: nil, bundle: nil)
+        dataSource = self
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("Not used in a storyboard") }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { file as NSURL }
+}
+
+/// Shows a screen over everything else.
+@MainActor
+private func showOnTop(_ controller: UIViewController, then: (() -> Void)? = nil) {
+    let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+    guard var top = window?.rootViewController else { return }
+    while let presented = top.presentedViewController { top = presented }
+    top.present(controller, animated: true, completion: then)
 }
