@@ -24,6 +24,8 @@ on:
         default: iPhone 17 Pro
       ios:
         description: Its iOS version, like 18.6 (empty takes the newest; one that isn't there is downloaded)
+      test:
+        description: Only this UI test, like testPhoto, with a record of what the app was doing (empty runs them all)
 
 jobs:
   ipa:
@@ -72,6 +74,7 @@ jobs:
       XCODE: ${{ inputs.xcode }}
       NAME: ${{ inputs.device || 'iPhone 17 Pro' }}
       IOS: ${{ inputs.ios }}
+      TEST: ${{ inputs.test }}
     steps:
       - if: inputs.xcode
         run: sudo xcode-select --switch "/Applications/Xcode_$XCODE.app"
@@ -108,6 +111,7 @@ jobs:
       - name: Start the simulator
         run: xcrun simctl bootstatus "$DEVICE" -b
       - name: Unit tests
+        if: ${{ !inputs.test }}
         run: |
           set -o pipefail
           xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo -only-testing ZalooTests \
@@ -132,8 +136,14 @@ jobs:
             --predicate 'process == "Zaloo" && subsystem != "com.apple.dt.xctest"' > screens/app.log &
           xcrun simctl io "$DEVICE" recordVideo --codec h264 --force screens/ui-tests.mp4 &
           recorder=$!
+          # What uses the processor, and where the app is.
+          [ -z "$TEST" ] || while sleep 5; do
+            { date +%T; sysctl -n vm.swapusage; top -l 2 -n 12 -o cpu -stats pid,command,cpu,mem,time | tail -13; } >> screens/load.log
+            for app in $(pgrep -x Zaloo); do sample "$app" 1 -file "screens/sample-$(date +%H%M%S).txt" > /dev/null || true; done
+          done &
           result=0
-          xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo -only-testing ZalooUITests \
+          xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo \
+            -only-testing "ZalooUITests${TEST:+/ScreensTests/$TEST}" \
             -destination "id=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO -collect-test-diagnostics never |
             tee screens/ui-tests.log | xcbeautify --renderer github-actions || result=$?
           kill -INT "$recorder" && wait "$recorder" || true
