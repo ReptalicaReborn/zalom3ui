@@ -5,13 +5,11 @@ import SwiftUI
 struct Avatar: View {
     var name: String
     var picture = ""
-    /// The id that picks the tint.
-    var key: String
-    var isGroup = false
+    var ref: ThreadRef
     var size: CGFloat = 54
 
     var body: some View {
-        let tint = AvatarTint(key: key)
+        let tint = AvatarTint(ref)
         ZStack {
             Color(hex: tint.background)
             Text(verbatim: name.trimmingCharacters(in: .whitespaces).first.map { $0.uppercased() } ?? "?")
@@ -22,7 +20,20 @@ struct Avatar: View {
             }
         }
         .frame(width: size, height: size)
-        .clipShape(.rect(cornerRadius: isGroup ? size * 0.3 : size / 2, style: .continuous))
+        .clipShape(.rect(cornerRadius: ref.kind == .group ? size * 0.3 : size / 2, style: .continuous))
         .accessibilityHidden(true)
+    }
+}
+
+/// My own picture.
+struct OwnAvatar: View {
+    var status: SessionStatus?
+    var size: CGFloat
+
+    var body: some View {
+        Avatar(
+            name: status?.ownName ?? "", picture: status?.ownAvatar ?? "", ref: ThreadRef(kind: .user, id: status?.ownId ?? ""),
+            size: size
+        )
     }
 }

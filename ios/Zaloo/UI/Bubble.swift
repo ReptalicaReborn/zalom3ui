@@ -6,6 +6,8 @@ struct MessageRow: View {
     var isFirst: Bool
     var isLast: Bool
     var chat: ChatModel
+    /// Groups: the sender's picture, known for friends.
+    var senderPicture = ""
     /// Scrolls to the message with this id.
     var jump: (String) -> Void
     var confirm: (MessageAction) -> Void
@@ -17,7 +19,7 @@ struct MessageRow: View {
             if isMine {
                 Spacer(minLength: 48)
             } else if chat.ref.kind == .group {
-                Avatar(name: message.fromName, key: message.fromId, size: 30).opacity(isLast ? 1 : 0)
+                Avatar(name: message.fromName, picture: senderPicture, ref: message.sender, size: 30).opacity(isLast ? 1 : 0)
             }
             VStack(alignment: isMine ? .trailing : .leading, spacing: 0) {
                 Bubble(message: message, isFirst: isFirst, isLast: isLast, jump: jump)
@@ -37,8 +39,6 @@ struct Bubble: View {
     var isFirst: Bool
     var isLast: Bool
     var jump: (String) -> Void = { _ in }
-
-    private static let pictureWidth: CGFloat = 264
 
     private var isMine: Bool { message.isSelf }
     private var fill: Color { isMine ? .outgoingBubble : .incomingBubble }
@@ -87,7 +87,7 @@ struct Bubble: View {
                     }
                     .padding(EdgeInsets(top: 8, leading: 12, bottom: 6, trailing: 12))
                 }
-                Picture(attachment: attachment, width: Self.pictureWidth)
+                Picture(attachment: attachment)
                     .overlay(alignment: .bottomTrailing) {
                         if attachment.caption == nil {
                             BubbleFooter(message: message, backdrop: .black)
@@ -99,28 +99,28 @@ struct Bubble: View {
                         }
                     }
                 if let caption = attachment.caption {
-                    BubbleText(text: .linked(caption), message: message, backdrop: fill)
+                    BubbleText(text: .linked(caption), message: message)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .bubbleFooter(message, backdrop: fill)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
                 }
             }
-            .frame(width: Self.pictureWidth, alignment: .leading)
+            .frame(maxWidth: 264)
         } else {
-            VStack(alignment: .leading, spacing: 4) {
+            BubbleColumn {
                 sender
                 quote
                 if message.recalled {
                     recalled
                 } else if let attachment, attachment.isShown {
-                    VStack(alignment: .trailing, spacing: 4) {
-                        AttachmentCard(attachment: attachment, isMine: isMine)
-                        BubbleFooter(message: message, backdrop: fill).opacity(0.75)
-                    }
+                    AttachmentCard(attachment: attachment, isMine: isMine)
+                    BubbleText(text: "", message: message)
                 } else {
-                    BubbleText(text: message.richText, message: message, backdrop: fill)
+                    BubbleText(text: message.richText, message: message)
                 }
             }
-            .fixedSize(horizontal: false, vertical: true)
+            .bubbleFooter(message, backdrop: fill)
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
@@ -129,7 +129,7 @@ struct Bubble: View {
     @ViewBuilder
     private var sender: some View {
         if let senderName {
-            let tint = AvatarTint(key: message.fromId)
+            let tint = AvatarTint(message.sender)
             Text(verbatim: senderName)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(Color(light: tint.letter, dark: tint.background))
@@ -141,6 +141,7 @@ struct Bubble: View {
         if let quote = message.quote {
             Button { jump(quote.msgId) } label: {
                 QuoteLines(name: quote.fromName, text: quote.text, color: isMine ? .white : .accentColor)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(isMine ? Color.white.opacity(0.18) : Color.primary.opacity(0.06), in: .rect(cornerRadius: 10))
@@ -155,9 +156,30 @@ struct Bubble: View {
         let kept = message.recalledText?.nonBlank ?? message.recalledAttachment?.caption
         if let kept {
             Label("Recalled", systemImage: "arrow.uturn.backward").font(.caption2.italic()).opacity(0.75)
-            BubbleText(text: .linked(kept), message: message, backdrop: fill).opacity(0.7)
+            BubbleText(text: .linked(kept), message: message).opacity(0.7)
         } else {
-            BubbleText(text: "Message recalled", message: message, backdrop: fill).italic().opacity(0.75)
+            BubbleText(text: "Message recalled", message: message).italic().opacity(0.75)
+        }
+    }
+}
+
+/// A column as wide as its widest view needs, which the views that can stretch then fill.
+private struct BubbleColumn: Layout {
+    var spacing: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let offered = ProposedViewSize(width: proposal.width, height: nil)
+        let width = subviews.map { min($0.sizeThatFits(.unspecified).width, $0.sizeThatFits(offered).width) }.max() ?? 0
+        let heights = subviews.map { $0.sizeThatFits(ProposedViewSize(width: width, height: nil)).height }
+        return CGSize(width: width, height: heights.reduce(0, +) + spacing * CGFloat(max(0, heights.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let offered = ProposedViewSize(width: bounds.width, height: nil)
+        var y = bounds.minY
+        for view in subviews {
+            view.place(at: CGPoint(x: bounds.minX, y: y), proposal: offered)
+            y += view.sizeThatFits(offered).height + spacing
         }
     }
 }

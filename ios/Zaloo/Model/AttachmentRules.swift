@@ -72,7 +72,7 @@ extension Attachment {
     /// Width divided by height of the picture's frame, kept between a tall portrait and a wide panorama.
     var aspectRatio: Double {
         guard let width, let height, width > 0, height > 0 else { return 4.0 / 3 }
-        return min(max(Double(width) / Double(height), 0.6), 2)
+        return min(max(Double(width) / Double(height), 0.75), 1.9)
     }
 
     private static let videoExtensions: Set = ["mp4", "m4v", "mov", "webm", "3gp", "mkv"]

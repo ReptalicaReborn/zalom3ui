@@ -36,12 +36,8 @@ struct ChatListScreen: View {
             .searchable(text: $query, prompt: "Chats, people and messages")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showsSettings = true } label: {
-                        Avatar(
-                            name: app.status?.ownName ?? "", picture: app.status?.ownAvatar ?? "", key: app.status?.ownId ?? "", size: 32
-                        )
-                    }
-                    .accessibilityLabel("Settings")
+                    Button { showsSettings = true } label: { OwnAvatar(status: app.status, size: 32) }
+                        .accessibilityLabel("Settings")
                 }
             }
             .navigationDestination(for: ChatRoute.self) { ChatScreen(app: app, route: $0) }
@@ -129,7 +125,7 @@ private struct ThreadRow: View {
     var body: some View {
         let isUnread = thread.unread > 0
         HStack(spacing: 12) {
-            Avatar(name: thread.name, picture: thread.avatar, key: thread.threadId, isGroup: thread.kind == .group)
+            Avatar(name: thread.name, picture: thread.avatar, ref: thread.ref)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
                     Text(verbatim: thread.name).font(.body.weight(isUnread ? .bold : .semibold)).lineLimit(1)
@@ -150,7 +146,7 @@ private struct ThreadRow: View {
                 }
                 HStack(spacing: 6) {
                     if let typing {
-                        Text(verbatim: thread.kind == .group ? "\(typing) is typing…" : "typing…").foregroundStyle(.tint)
+                        Text(verbatim: thread.ref.typingText(typing)).foregroundStyle(.tint)
                     } else {
                         Text(verbatim: thread.lastMessage?.preview ?? "")
                             .foregroundStyle(isUnread ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
@@ -192,7 +188,7 @@ private struct HitRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Avatar(name: hit.threadName, picture: hit.threadAvatar, key: hit.threadId, isGroup: hit.threadKind == .group, size: 40)
+            Avatar(name: hit.threadName, picture: hit.threadAvatar, ref: hit.ref, size: 40)
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text(verbatim: hit.threadName).font(.subheadline.weight(.semibold)).lineLimit(1)

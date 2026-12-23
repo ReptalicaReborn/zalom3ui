@@ -9,6 +9,9 @@ It logs in the same way Zalo Web (chat.zalo.me) does. Everything that talks to Z
 code also builds as a small standalone server (`zalom3ui-server`) with a web UI, for running Zalo somewhere other than
 the phone.
 
+There is also a first version of a native **iPhone app** (SwiftUI) on the same Rust core, with fewer features:
+[docs/ios.md](docs/ios.md).
+
 > [!WARNING]
 > This is **unofficial**. It is not affiliated with or endorsed by Zalo/VNG, and using it is against Zalo's
 > Terms of Service. Zalo may lock or ban accounts that use it. Use a secondary account if you can, and expect it
@@ -138,6 +141,13 @@ when Zalỏ already announced the same code in the last two minutes.
 names, array lengths, which messages were kept or dropped and why; never message text). It answers whether a code reaches
 Zalỏ at all.
 
+## iPhone
+
+`zaloo-ipa`, from the latest **iOS** run on GitHub, holds an unsigned IPA for iOS 17 or newer. Install it with Sideloadly,
+AltStore or SideStore. It has QR login, the chat list, search and text chats, and shows photos, stickers, voice messages
+and files. It has no notifications, no calls, and sends only text. How to install it, what works and how it is built:
+[docs/ios.md](docs/ios.md).
+
 ## Running Zalo somewhere else (optional)
 
 The app can also use a Zalỏ server on another machine instead of running Zalo itself: *Settings → Zalo runs on →
@@ -195,8 +205,10 @@ before; otherwise with the building machine's debug key. Setting it up: [docs/re
 | `rust/zalo-media` | Call media (zrtc, SRTP, RTCP, H.264) and history-sync formats (ZDB, LZMA, SQLite reader) |
 | `rust/zalo-server` | `ZaloSession`, the message store, calls and history sync, and the REST/WebSocket API |
 | `rust/zalo-android` | `libzalocore.so`: the JNI bridge the app calls |
+| `rust/zalo-ios` | `libzalo_ios.a`: the C interface the iPhone app calls |
 | `rust/zalo-cli` | `zalom3ui-server`, the standalone server |
 | `android/` | The app (Kotlin, Jetpack Compose, Material 3 Expressive) |
+| `ios/` | The iPhone app (Swift, SwiftUI) |
 | `public/` | The web UI the standalone server serves |
 
 The Rust code is a port of an earlier TypeScript backend built on [zca-js](https://github.com/RFS-ADRENO/zca-js). That

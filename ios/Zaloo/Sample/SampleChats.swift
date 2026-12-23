@@ -92,7 +92,7 @@ enum SampleChats {
             $0.mentions = [Mention(uid: me.id, pos: 0, len: 10)]
             $0.mentionsMe = true
         }
-        return s.chat("Cà phê cuối tuần ☕️", unread: 2, pinned: true, details: members(me, minhAnh, ducHuy, thaoVy))
+        return s.chat("Cà phê cuối tuần ☕️", unread: 2, pinned: true, details: members(minhAnh, ducHuy, thaoVy))
     }
 
     private static func minhAnhChat(_ now: Int) -> Chat {
@@ -150,7 +150,7 @@ enum SampleChats {
                 href: "https://developer.apple.com/design/"
             )
         }
-        return s.chat("Dự án Hoa Sen", unread: 12, muted: true, details: members(me, ducHuy, james, thaoVy))
+        return s.chat("Dự án Hoa Sen", unread: 12, muted: true, details: members(ducHuy, james, thaoVy))
     }
 
     private static func jamesChat(_ now: Int) -> Chat {

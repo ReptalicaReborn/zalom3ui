@@ -1,8 +1,12 @@
-/// A letter avatar's colors, as 0xRRGGBB: a soft tint behind a strong letter of the same hue. The same person or group
-/// gets the same colors as in the Android app (ui/Theme.kt).
+/// A letter avatar's colors, as 0xRRGGBB: a soft tint behind a strong letter of the same hue. A chat has the same colors
+/// as in the Android app (ui/Theme.kt).
 struct AvatarTint: Equatable {
     var background: UInt32
     var letter: UInt32
+
+    init(_ ref: ThreadRef) {
+        self.init(key: "\(ref.kind.rawValue):\(ref.id)")
+    }
 
     init(key: String) {
         // Java's String.hashCode, which the Android app picks the color with.

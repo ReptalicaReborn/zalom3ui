@@ -13,7 +13,7 @@ struct SettingsScreen: View {
             Form {
                 Section {
                     HStack(spacing: 14) {
-                        Avatar(name: app.status?.ownName ?? "", picture: app.status?.ownAvatar ?? "", key: app.status?.ownId ?? "", size: 60)
+                        OwnAvatar(status: app.status, size: 60)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: app.status?.ownName ?? "").font(.title3.weight(.semibold))
                             Text(verbatim: connection).font(.subheadline).foregroundStyle(.secondary)

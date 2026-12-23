@@ -20,6 +20,13 @@ extension String {
     }
 }
 
+extension ThreadRef {
+    /// "typing…", with the name in a group.
+    func typingText(_ name: String) -> String {
+        kind == .group && name.nonBlank != nil ? "\(name) is typing…" : "typing…"
+    }
+}
+
 extension ChatMessage {
     /// Zalo's service messages (someone joined, you became friends, ...) as a short line, shown centered instead of in a
     /// bubble. Nil for a normal message.

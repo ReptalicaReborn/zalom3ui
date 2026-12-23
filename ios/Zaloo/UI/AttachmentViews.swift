@@ -1,21 +1,19 @@
 import QuickLook
 import SwiftUI
 
-/// A photo, GIF or video that fills its bubble. A tap opens it.
+/// A photo, GIF or video that fills the width of its bubble. A tap opens it.
 struct Picture: View {
     var attachment: Attachment
-    var width: CGFloat
 
     @State private var failed = false
     @State private var isOpening = false
     @State private var preview: URL?
 
     var body: some View {
-        let height = min(max(width / attachment.aspectRatio, 140), 340)
         Button(action: open) {
             ZStack {
                 Color(.tertiarySystemFill)
-                picture(points: max(width, height))
+                picture
                 if failed {
                     Image(systemName: "photo").font(.largeTitle).foregroundStyle(.secondary)
                 }
@@ -30,7 +28,7 @@ struct Picture: View {
                     ProgressView().tint(.white).padding(12).background(.black.opacity(0.5), in: .circle)
                 }
             }
-            .frame(width: width, height: height)
+            .aspectRatio(attachment.aspectRatio, contentMode: .fit)
             .overlay(alignment: .bottomLeading) {
                 if attachment.pictureKind == .video, let duration = attachment.duration {
                     Text(verbatim: TimeText.duration(duration))
@@ -50,13 +48,13 @@ struct Picture: View {
     }
 
     @ViewBuilder
-    private func picture(points: CGFloat) -> some View {
+    private var picture: some View {
         if attachment.pictureKind == .loopingVideo, let url = attachment.mediaURL {
             LoopingVideo(url: url)
         } else if attachment.pictureKind == .animation, let url = attachment.pictureURL {
             AnimatedImage(url: url)
         } else if let url = attachment.pictureURL {
-            RemoteImage(url: url, points: points, failed: $failed)
+            RemoteImage(url: url, points: 340, failed: $failed)
         }
     }
 
@@ -173,7 +171,7 @@ struct AttachmentCard: View {
     private var linkCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let picture = attachment.pictureURL, attachment.thumb != nil {
-                RemoteImage(url: picture, points: 260).frame(width: 260, height: 140)
+                RemoteImage(url: picture, points: 260).frame(height: 140)
             }
             VStack(alignment: .leading, spacing: 4) {
                 if let host = attachment.host {
@@ -197,7 +195,7 @@ struct AttachmentCard: View {
             }
             .padding(10)
         }
-        .frame(width: 260, alignment: .leading)
+        .frame(maxWidth: 260, alignment: .leading)
         .background(isMine ? Color.white.opacity(0.18) : Color.primary.opacity(0.05), in: .rect(cornerRadius: 12))
         .clipShape(.rect(cornerRadius: 12))
         .contentShape(.rect)
@@ -241,7 +239,8 @@ private struct VoiceMessage: View {
             .foregroundStyle(.tint)
             .accessibilityLabel(isCurrent && player.isPlaying ? "Pause voice message" : "Play voice message")
             Waveform(seed: attachment.href ?? "", progress: isCurrent ? player.progress : 0)
-                .frame(width: 120, height: 24)
+                .frame(minWidth: 60, maxWidth: 120)
+                .frame(height: 24)
             Text(verbatim: TimeText.duration(isCurrent ? Int(Double(duration) * (1 - player.progress)) : duration))
                 .font(.caption.monospacedDigit())
                 .opacity(0.75)

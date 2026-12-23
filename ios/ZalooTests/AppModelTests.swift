@@ -199,6 +199,44 @@ final class AppModelTests: XCTestCase {
         await eventually("read") { await core.requests.contains(read) }
     }
 
+    func testTheMemberCountIncludesMe() async {
+        let group = ThreadRef(kind: .group, id: "9")
+        let core = FakeCore { request in
+            switch request.path {
+            case "/api/threads/group/9/info": .json(#"{"members":[{"id":"1","name":"Vy"},{"id":"2","name":"Huy"}]}"#)
+            case "/api/threads/user/7/info": .json(#"{"lastOnline":null}"#)
+            case let path where path.contains("/messages"): .json(#"{"messages":[]}"#)
+            default: nil
+            }
+        }
+        let app = AppModel(core: core)
+        for (ref, subtitle) in [(group, "3 members"), (chat, nil)] {
+            let open = ChatModel(ref: ref, app: app)
+            await open.open()
+            XCTAssertEqual(open.subtitle, subtitle)
+            XCTAssertNil(app.notice)
+        }
+    }
+
+    /// After being offline, everything missed comes as one event.
+    func testMessagesThatComeTogetherReachTheOpenChat() async {
+        func message(_ id: String, _ text: String, in thread: String = "7") -> String {
+            #"{"id":"\#(id)","threadId":"\#(thread)","threadKind":"user","ts":\#(id),"text":"\#(text)"}"#
+        }
+        let core = FakeCore()
+        let app = AppModel(core: core)
+        start(app)
+        let open = ChatModel(ref: chat, app: app)
+        app.openChat = open
+        let missed = [message("2", "Two"), message("3", "Other chat", in: "8"), message("1", "One")]
+        core.emit(#"{"type":"messages","events":["# + missed.map { #"{"type":"message","message":\#($0)}"# }.joined(separator: ",") + "]}")
+        await eventually("both messages") { open.messages.map(\.text) == ["One", "Two"] }
+        core.emit(#"{"type":"messages_updated","messages":[\#(message("1", "One!")),\#(message("2", "Two!"))]}"#)
+        await eventually("both changes") { open.messages.map(\.text) == ["One!", "Two!"] }
+        core.emit(#"{"type":"message_deleted","threadKind":"user","threadId":"7","id":"1"}"#)
+        await eventually("one left") { open.messages.map(\.text) == ["Two!"] }
+    }
+
     func testLoginProblemsInPlainWords() {
         func text(_ error: String?) -> String? { SessionStatus(state: .loggedOut, error: error).loginProblem }
         XCTAssertNil(text(nil))

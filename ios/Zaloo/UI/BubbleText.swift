@@ -75,24 +75,31 @@ struct BubbleFooter: View {
     }
 }
 
-/// Text with the footer in its last line, or below it when it doesn't fit.
+/// Text that leaves room at its end for the footer, which `bubbleFooter` puts there: in the last line, or below it when
+/// that line is full.
 struct BubbleText: View {
     var text: AttributedString
     var message: ChatMessage
-    var backdrop: Color
 
     var body: some View {
-        Text(text + footerSpace)
-            .accessibilityLabel(Text(text))
-            .overlay(alignment: .bottomTrailing) {
-                BubbleFooter(message: message, backdrop: backdrop).opacity(0.75)
-            }
+        Text(text + message.footerSpace).accessibilityLabel(Text(text))
     }
+}
 
-    /// Invisible text as wide as the footer, which keeps the last line clear of it.
-    private var footerSpace: AttributedString {
-        let time = TimeText().clock(message.ts).replacingOccurrences(of: " ", with: "\u{A0}")
-        var space = AttributedString(" \u{A0}" + time + (message.statusLabel == nil ? "" : "\u{A0}\u{A0}\u{A0}\u{A0}\u{A0}\u{A0}\u{A0}"))
+extension View {
+    /// Puts the time and the delivery icon in the lower right corner.
+    func bubbleFooter(_ message: ChatMessage, backdrop: Color) -> some View {
+        overlay(alignment: .bottomTrailing) {
+            BubbleFooter(message: message, backdrop: backdrop).opacity(0.75)
+        }
+    }
+}
+
+extension ChatMessage {
+    /// Invisible text as wide as the footer.
+    var footerSpace: AttributedString {
+        let time = TimeText().clock(ts).replacingOccurrences(of: " ", with: "\u{A0}")
+        var space = AttributedString(" \u{A0}" + time + (statusLabel == nil ? "" : "\u{A0}\u{A0}\u{A0}\u{A0}\u{A0}\u{A0}\u{A0}"))
         space.font = .caption2
         space.foregroundColor = .clear
         return space

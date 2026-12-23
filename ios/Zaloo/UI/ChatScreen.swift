@@ -58,7 +58,7 @@ private struct ChatHeader: View {
     var body: some View {
         let thread = app.thread(chat.ref)
         HStack(spacing: 8) {
-            Avatar(name: name, picture: thread?.avatar ?? "", key: chat.ref.id, isGroup: chat.ref.kind == .group, size: 34)
+            Avatar(name: name, picture: thread?.avatar ?? "", ref: chat.ref, size: 34)
             VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: name).font(.headline).lineLimit(1)
                 if let line {
@@ -75,7 +75,7 @@ private struct ChatHeader: View {
     private var line: String? {
         if let status = app.status, status.isResumingSavedSession { return "Connecting…" }
         if app.status?.state == .disconnected { return "Not connected" }
-        if app.typing[chat.ref] != nil { return "typing…" }
+        if let typing = app.typing[chat.ref] { return chat.ref.typingText(typing) }
         return chat.subtitle
     }
 }
@@ -172,11 +172,14 @@ private struct MessageList: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
         case .message(let message, let isFirst, let isLast):
-            MessageRow(message: message, isFirst: isFirst, isLast: isLast, chat: chat, jump: jump, confirm: confirm)
+            MessageRow(
+                message: message, isFirst: isFirst, isLast: isLast, chat: chat,
+                senderPicture: app.thread(message.sender)?.avatar ?? "", jump: jump, confirm: confirm
+            )
         case .queued(let message):
             QueuedRow(message: message) { app.sendAgain(message) } delete: { app.outbox.remove(message.id) }
         case .typing(let name):
-            TypingRow(name: name, key: chat.ref.id, showsName: chat.ref.kind == .group)
+            TypingRow(name: name, showsName: chat.ref.kind == .group)
         }
     }
 
@@ -211,7 +214,6 @@ private struct MessageList: View {
 /// Three dots that take turns while someone is typing.
 private struct TypingRow: View {
     var name: String
-    var key: String
     var showsName: Bool
 
     var body: some View {

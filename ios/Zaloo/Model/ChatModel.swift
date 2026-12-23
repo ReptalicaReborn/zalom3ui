@@ -37,7 +37,8 @@ final class ChatModel {
     /// "Active 5m ago" for a person, "12 members" for a group.
     var subtitle: String? {
         if ref.kind == .group {
-            return details?.members.map { $0.count == 1 ? "1 member" : "\($0.count) members" }
+            // The core lists the others; I am a member too.
+            return details?.members.map { $0.isEmpty ? "1 member" : "\($0.count + 1) members" }
         }
         return details?.lastOnline.map { TimeText().presence($0) }
     }

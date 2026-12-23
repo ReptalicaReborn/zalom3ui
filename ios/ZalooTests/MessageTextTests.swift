@@ -62,6 +62,12 @@ final class MessageTextTests: XCTestCase {
         XCTAssertEqual(message("Hi", type: "chat.xyz").bubbleText, "Hi")
     }
 
+    func testGroupsSayWhoIsTyping() {
+        XCTAssertEqual(ThreadRef(kind: .user, id: "1").typingText("Vy"), "typing…")
+        XCTAssertEqual(ThreadRef(kind: .group, id: "1").typingText("Vy"), "Vy is typing…")
+        XCTAssertEqual(ThreadRef(kind: .group, id: "1").typingText(""), "typing…")
+    }
+
     func testWhatCopyCopies() {
         XCTAssertEqual(message("Hi").copyText, "Hi")
         XCTAssertNil(message("[Photo]") { $0.attachment = Attachment(kind: "photo") }.copyText)
@@ -89,5 +95,6 @@ final class MessageTextTests: XCTestCase {
         XCTAssertEqual(AvatarTint(key: "abc").letter, 0xB24A12) // hashCode 96354
         XCTAssertEqual(AvatarTint(key: "Minh Anh").letter, 0x8A5A00) // hashCode -1297679599
         XCTAssertEqual(AvatarTint(key: "polygenelubricants").letter, 0x6B6512) // hashCode Int32.min
+        XCTAssertEqual(AvatarTint(ThreadRef(kind: .group, id: "301")), AvatarTint(key: "group:301"))
     }
 }

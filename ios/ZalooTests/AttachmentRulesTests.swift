@@ -49,8 +49,8 @@ final class AttachmentRulesTests: XCTestCase {
     }
 
     func testFramesAndHosts() {
-        XCTAssertEqual(Attachment(width: 100, height: 1000).aspectRatio, 0.6)
-        XCTAssertEqual(Attachment(width: 1000, height: 100).aspectRatio, 2)
+        XCTAssertEqual(Attachment(width: 100, height: 1000).aspectRatio, 0.75)
+        XCTAssertEqual(Attachment(width: 1000, height: 100).aspectRatio, 1.9)
         XCTAssertEqual(Attachment(width: 0, height: 100).aspectRatio, 4.0 / 3)
         XCTAssertEqual(Attachment(href: "https://www.a.vn/x").host, "a.vn")
         XCTAssertEqual(Attachment(href: "https://a.vn/x", domain: "Báo Mới").host, "Báo Mới")

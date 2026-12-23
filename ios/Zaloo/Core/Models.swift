@@ -92,6 +92,7 @@ struct ChatMessage: Codable, Equatable, Identifiable, Sendable {
     var seenCount: Int?
 
     var ref: ThreadRef { ThreadRef(kind: threadKind, id: threadId) }
+    var sender: ThreadRef { ThreadRef(kind: .user, id: fromId) }
 }
 
 struct Quote: Codable, Equatable, Sendable {
@@ -151,7 +152,7 @@ struct Attachment: Codable, Equatable, Sendable {
     var phone: String?
 }
 
-/// `GET /api/threads/{kind}/{id}/info`: last online for people, members for groups.
+/// `GET /api/threads/{kind}/{id}/info`: last online for people, the other members for groups.
 struct ThreadDetails: Codable, Equatable, Sendable {
     struct Member: Codable, Equatable, Identifiable, Sendable {
         var id: String
