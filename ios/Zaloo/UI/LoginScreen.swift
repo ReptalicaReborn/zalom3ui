@@ -17,7 +17,7 @@ struct LoginScreen: View {
         .background {
             LinearGradient(colors: [Color.accentColor.opacity(0.16), .clear], startPoint: .top, endPoint: .center).ignoresSafeArea()
         }
-        .bottomBar { buttons(code).padding(.horizontal, 24).padding(.vertical, 12).frame(maxWidth: 480) }
+        .bottomBar(.background) { buttons(code).padding(.horizontal, 24).padding(.vertical, 12).frame(maxWidth: 480) }
         .sheet(isPresented: $showsHelp) { LoginHelp() }
     }
 

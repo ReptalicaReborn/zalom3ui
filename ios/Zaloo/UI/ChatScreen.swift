@@ -100,9 +100,9 @@ private struct MessageList: View {
             ) { row in
                 ChatRowView(row: row, app: app, chat: chat, scroll: scroll) { id in Task { await show(id) } }
             }
-            // The messages fade out below the bars, which stay readable that way.
-            .overlay(alignment: .top) { fade(covered.top + 16, from: .top, to: .bottom) }
-            .overlay(alignment: .bottom) { fade(covered.bottom + 16, from: .bottom, to: .top) }
+            // The messages fade out at the bars, which stay readable that way.
+            .overlay(alignment: .top) { fade(from: covered.top, to: covered.top + 16, .top, .bottom) }
+            .overlay(alignment: .bottom) { fade(from: covered.bottom * 0.6, to: covered.bottom, .bottom, .top) }
             .ignoresSafeArea(edges: .vertical)
         }
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -123,6 +123,7 @@ private struct MessageList: View {
                     .secondaryButtonStyle()
                     .buttonBorderShape(.circle)
                     .controlSize(.large)
+                    .floating()
                     .padding(12)
             }
         }
@@ -133,12 +134,15 @@ private struct MessageList: View {
         }
     }
 
-    private func fade(_ height: CGFloat, from edge: UnitPoint, to end: UnitPoint) -> some View {
+    /// Hides what is up to `start` points from an edge, then less and less of it up to `end`.
+    private func fade(from start: CGFloat, to end: CGFloat, _ edge: UnitPoint, _ opposite: UnitPoint) -> some View {
         LinearGradient(
-            stops: [.init(color: .chatBackground, location: 0.6), .init(color: .chatBackground.opacity(0), location: 1)],
-            startPoint: edge, endPoint: end
+            stops: [
+                .init(color: .chatBackground, location: start / max(end, 1)), .init(color: .chatBackground.opacity(0), location: 1),
+            ],
+            startPoint: edge, endPoint: opposite
         )
-        .frame(height: height)
+        .frame(height: end)
         .allowsHitTesting(false)
     }
 

@@ -84,10 +84,11 @@ final class ScreensTests: XCTestCase {
         eventually { newest.isHittable && newest.frame.maxY < field.frame.minY }
         shoot("chat-writing")
         tap("Send")
+        // Minh Anh types from 2 to 4 seconds later. A slow Mac is too slow to look for that; the unit tests do.
+        Thread.sleep(forTimeInterval: 2.4)
+        save("chat-typing")
         XCTAssertTrue(message("Ok! Tối nay mình gửi nhé").waitForExistence(timeout: patience))
         eventually { self.message("Ok! Tối nay mình gửi nhé").isHittable }
-        XCTAssertTrue(app.descendants(matching: .any)["Minh Anh is typing"].firstMatch.waitForExistence(timeout: patience))
-        shoot("chat-typing")
         let reply = message("Tuyệt quá 🎉")
         XCTAssertTrue(reply.waitForExistence(timeout: patience))
         eventually { reply.isHittable }
@@ -273,9 +274,14 @@ final class ScreensTests: XCTestCase {
         }
     }
 
+    /// Takes a picture once nothing moves any more.
     private func shoot(_ name: String) {
         Thread.sleep(forTimeInterval: 0.6)
         waitUntilStill()
+        save(name)
+    }
+
+    private func save(_ name: String) {
         let picture = XCUIScreen.main.screenshot()
         if let folder = ProcessInfo.processInfo.environment["SCREENSHOT_DIR"] {
             try? picture.pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))

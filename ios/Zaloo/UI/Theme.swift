@@ -64,13 +64,23 @@ extension View {
         }
     }
 
-    /// Keeps `bar` below a scrolling view, which shows through behind it.
+    /// For a round button above other things. Before iOS 26, they would show through it.
     @ViewBuilder
-    func bottomBar(@ViewBuilder _ bar: () -> some View) -> some View {
+    func floating() -> some View {
+        if #available(iOS 26, *) {
+            self
+        } else {
+            background(.regularMaterial, in: .circle).shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+        }
+    }
+
+    /// Keeps `bar` below a scrolling view, which shows through behind it. `background` is for iOS before 26.
+    @ViewBuilder
+    func bottomBar(_ background: some ShapeStyle = .bar, @ViewBuilder _ bar: () -> some View) -> some View {
         if #available(iOS 26, *) {
             safeAreaBar(edge: .bottom, spacing: 0, content: bar)
         } else {
-            safeAreaInset(edge: .bottom, spacing: 0) { bar().background(.bar) }
+            safeAreaInset(edge: .bottom, spacing: 0) { bar().frame(maxWidth: .infinity).background(background) }
         }
     }
 
