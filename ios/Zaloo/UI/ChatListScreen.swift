@@ -59,12 +59,8 @@ struct ChatListScreen: View {
 
     /// Not a NavigationLink: before iOS 26, its arrow can't be hidden.
     private func row(opening route: ChatRoute, @ViewBuilder label: () -> some View) -> some View {
-        Button {
-            // A second tap can come before the chat does.
-            if app.path.last != route { app.path.append(route) }
-        } label: {
-            label().foregroundStyle(Color.primary)
-        }
+        // Not added to the path: a tap on another chat can come before the first one is open.
+        Button { app.path = [route] } label: { label().foregroundStyle(Color.primary) }
     }
 
     private func link(to thread: ThreadSummary) -> some View {
