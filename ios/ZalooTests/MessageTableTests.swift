@@ -234,9 +234,14 @@ final class MessageTableTests: XCTestCase {
         }
     }
 
-    /// Lets animations and layout end.
+    /// Lets animations and layout end: until nothing has moved for half a second.
     private func settle() {
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.8))
+        var last = CGFloat.nan, still = 0
+        for _ in 0..<50 where still < 5 {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+            still = view.table.contentOffset.y == last ? still + 1 : 0
+            last = view.table.contentOffset.y
+        }
         view.table.layoutIfNeeded()
     }
 

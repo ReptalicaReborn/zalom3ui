@@ -22,6 +22,11 @@ final class ChatScroll {
     nonisolated static let row = "row"
 }
 
+extension EnvironmentValues {
+    /// Set for views that are only measured and never shown: they load nothing and play nothing.
+    @Entry var isOnlyMeasured = false
+}
+
 /// The rows of a conversation, the newest at the bottom.
 ///
 /// This is a table that stands on its head, with every row turned back around: its first row is the newest message. Older
@@ -359,6 +364,7 @@ final class MessageTableView: UIView, UITableViewDelegate {
 private struct RowContent: View {
     var view: ChatRowView?
     var textSize = DynamicTypeSize.large
+    var isOnlyMeasured = false
 
     var body: some View {
         if let view {
@@ -367,6 +373,7 @@ private struct RowContent: View {
                 .id(view.row.id)
                 .fixedSize(horizontal: false, vertical: true)
                 .dynamicTypeSize(textSize)
+                .environment(\.isOnlyMeasured, isOnlyMeasured)
         }
     }
 }
@@ -396,6 +403,8 @@ private final class RowCell: UITableViewCell {
 
     /// How high a cell this wide has to be for `content`.
     func height(of content: RowContent, width: CGFloat) -> CGFloat {
+        var content = content
+        content.isOnlyMeasured = true
         host.rootView = content
         let height = host.sizeThatFits(in: CGSize(width: width, height: UIView.layoutFittingExpandedSize.height)).height
         // Whole pixels, so that the table doesn't round it.

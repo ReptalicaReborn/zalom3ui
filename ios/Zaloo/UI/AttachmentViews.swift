@@ -6,12 +6,13 @@ struct Picture: View {
 
     @State private var failed = false
     @State private var isOpening = false
+    @Environment(\.isOnlyMeasured) private var isOnlyMeasured
 
     var body: some View {
         Button(action: open) {
             ZStack {
                 Color(.tertiarySystemFill)
-                picture
+                if !isOnlyMeasured { picture }
                 if failed {
                     Image(systemName: "photo").font(.largeTitle).foregroundStyle(.secondary)
                 }
@@ -75,9 +76,11 @@ struct Picture: View {
 struct Sticker: View {
     var url: URL?
 
+    @Environment(\.isOnlyMeasured) private var isOnlyMeasured
+
     var body: some View {
         Group {
-            if let url {
+            if let url, !isOnlyMeasured {
                 AnimatedImage(url: url, contentMode: .scaleAspectFit)
             } else {
                 RoundedRectangle(cornerRadius: 16).fill(.quaternary)

@@ -11,6 +11,7 @@ struct MessageRow: View {
     /// Scrolls to the message with this id.
     var jump: (String) -> Void
 
+    @Environment(\.isOnlyMeasured) private var isOnlyMeasured
     private var isMine: Bool { message.isSelf }
 
     var body: some View {
@@ -23,7 +24,7 @@ struct MessageRow: View {
             VStack(alignment: isMine ? .trailing : .leading, spacing: 0) {
                 Bubble(message: message, isFirst: isFirst, isLast: isLast, jump: jump)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ChatScroll.row)) } action: { frame in
-                        scroll.bubbles[message.id] = frame
+                        if !isOnlyMeasured { scroll.bubbles[message.id] = frame }
                     }
                 if !message.reactions.isEmpty {
                     Reactions(reactions: message.reactions).padding(.horizontal, 10).padding(.top, -7)
