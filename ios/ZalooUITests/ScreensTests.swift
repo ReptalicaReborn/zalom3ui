@@ -57,9 +57,8 @@ final class ScreensTests: XCTestCase {
         app.swipeDown()
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: patience))
-        field.tap()
         // Without Vietnamese marks, on purpose.
-        field.typeText("da nang")
+        write("da nang", into: field)
         let hit = anything(containing: "Cậu đến Đà Nẵng chưa?")
         XCTAssertTrue(hit.waitForExistence(timeout: patience))
         shoot("search")
@@ -76,9 +75,7 @@ final class ScreensTests: XCTestCase {
         eventually { self.isReadable(self.message("Gửi thêm ảnh cho mình xem với nhé!")) }
         shoot("chat")
 
-        let field = element("message-field")
-        field.tap()
-        field.typeText("Ok! Tối nay mình gửi nhé")
+        write("Ok! Tối nay mình gửi nhé", into: element("message-field"))
         // The messages move up with the keyboard.
         eventually { self.isReadable(self.message("Gửi thêm ảnh cho mình xem với nhé!")) }
         shoot("chat-writing")
@@ -226,6 +223,20 @@ final class ScreensTests: XCTestCase {
         let button = app.buttons[button].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: patience), "No button \(button)")
         button.tap()
+    }
+
+    /// Tries again if nothing arrives: on a slow Mac, the simulator's keyboard can quit, and iOS then takes the cursor away.
+    private func write(_ text: String, into field: XCUIElement) {
+        let empty = field.value as? String
+        for _ in 1...3 {
+            field.tap()
+            field.typeText(text)
+            let end = Date(timeIntervalSinceNow: 10)
+            while Date() < end {
+                if field.value as? String != empty { return }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+        }
     }
 
     /// A row of the chat list. All its texts can be one element, with the name first.
