@@ -18,10 +18,8 @@ jobs:
   ipa:
     # A pull request from a branch of this repository already ran for its push.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 40
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -55,7 +53,7 @@ jobs:
 
   simulator:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 60
     env:
       DEVICE: iPhone 17 Pro
@@ -63,7 +61,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-ios-sim
+          targets: x86_64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
