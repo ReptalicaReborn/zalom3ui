@@ -152,9 +152,12 @@ final class ScreensTests: XCTestCase {
         XCTAssertTrue(app.buttons["Cancel reply"].waitForExistence(timeout: patience))
         tap("Cancel reply")
 
-        // Scrolling with a finger on the photo doesn't open it.
-        photo.swipeDown()
-        Thread.sleep(forTimeInterval: 1.5)
+        // Dragging the messages down into the keyboard closes it. That doesn't open the photo below the finger.
+        let field = element("message-field")
+        eventually { field.frame.maxY < self.app.frame.height * 0.7 }
+        photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+        eventually { field.frame.minY > self.app.frame.height * 0.8 }
         XCTAssertFalse(isPhotoOpen())
 
         photo.tap()

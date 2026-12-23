@@ -134,7 +134,6 @@ final class MessageTableView: UIView, UITableViewDelegate {
         table.allowsSelection = false
         table.sectionHeaderTopPadding = 0
         table.contentInsetAdjustmentBehavior = .never
-        table.keyboardDismissMode = .interactive
         table.alwaysBounceVertical = true
         // It would scroll down.
         table.scrollsToTop = false
@@ -325,6 +324,15 @@ final class MessageTableView: UIView, UITableViewDelegate {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         isGoingToNewest = false
+    }
+
+    /// Dragging the messages down into the keyboard closes it. UIKit could move it with the finger, but SwiftUI would
+    /// leave the message field where it was until the finger lets go.
+    func scrollViewWillEndDragging(
+        _ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>
+    ) {
+        let finger = scrollView.panGestureRecognizer.location(in: self)
+        if finger.y > bounds.height - covered.bottom { window?.endEditing(true) }
     }
 
     func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
