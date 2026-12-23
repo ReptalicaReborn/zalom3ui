@@ -49,7 +49,7 @@ struct RootView: View {
         .id(app.isSample)
         .animation(.default, value: app.screen)
         .overlay(alignment: .top) { NoticeView(app: app) }
-        .preferredColorScheme(appearance.colorScheme)
+        .onChange(of: appearance, initial: true) { appearance.apply() }
         .task(id: app.isSample) { await app.start() }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

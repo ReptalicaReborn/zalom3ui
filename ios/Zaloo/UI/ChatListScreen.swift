@@ -8,14 +8,16 @@ struct ChatListScreen: View {
 
     @State private var query = ""
     @State private var hits: [SearchHit] = []
+    /// What `hits` were found for.
+    @State private var searchedWords: String?
     @State private var showsSettings = false
     @State private var muting: ThreadSummary?
 
     var body: some View {
         NavigationStack(path: $app.path) {
             List {
-                if let words = query.nonBlank {
-                    results(for: words.trimmingCharacters(in: .whitespaces))
+                if let words {
+                    results(for: words)
                 } else {
                     ConnectionBanner(app: app, leaveSample: leaveSample)
                     ForEach(app.threads.filter { $0.lastMessage != nil }) { thread in
@@ -42,7 +44,7 @@ struct ChatListScreen: View {
             }
             .navigationDestination(for: ChatRoute.self) { ChatScreen(app: app, route: $0) }
         }
-        .task(id: query) { await search() }
+        .task(id: words) { await search() }
         .sheet(isPresented: $showsSettings) { SettingsScreen(app: app, leaveSample: leaveSample) }
         .confirmationDialog("Mute", isPresented: isMuting, titleVisibility: .visible, presenting: muting) { thread in
             ForEach(MuteOption.allCases) { option in
@@ -89,6 +91,8 @@ struct ChatListScreen: View {
 
     // MARK: Search
 
+    private var words: String? { query.nonBlank?.trimmingCharacters(in: .whitespaces) }
+
     @ViewBuilder
     private func results(for words: String) -> some View {
         let folded = words.foldedForSearch
@@ -105,20 +109,22 @@ struct ChatListScreen: View {
                 }
             }
         }
-        if threads.isEmpty, hits.isEmpty {
+        if threads.isEmpty, hits.isEmpty, searchedWords == words {
             ContentUnavailableView.search(text: words).listRowSeparator(.hidden)
         }
     }
 
     private func search() async {
-        guard let words = query.nonBlank else {
-            hits = []
-            return
+        let words = self.words
+        var found: [SearchHit] = []
+        if let words {
+            // Waits for a pause in typing.
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            found = (try? await app.api.search(words)) ?? []
         }
-        // Waits for a pause in typing.
-        try? await Task.sleep(for: .milliseconds(250))
-        guard !Task.isCancelled, let found = try? await app.api.search(words.trimmingCharacters(in: .whitespaces)) else { return }
-        if !Task.isCancelled { hits = found }
+        guard !Task.isCancelled else { return }
+        (hits, searchedWords) = (found, words)
     }
 }
 

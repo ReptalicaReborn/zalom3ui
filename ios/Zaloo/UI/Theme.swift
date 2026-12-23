@@ -35,11 +35,20 @@ enum Appearance: String, CaseIterable, Identifiable {
         }
     }
 
-    var colorScheme: ColorScheme? {
+    private var style: UIUserInterfaceStyle {
         switch self {
-        case .system: nil
+        case .system: .unspecified
         case .light: .light
         case .dark: .dark
+        }
+    }
+
+    /// Changes the app's windows, with every sheet in them. (`preferredColorScheme` leaves an open sheet dark when the
+    /// setting goes back to the system's.)
+    @MainActor
+    func apply() {
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+            for window in scene.windows { window.overrideUserInterfaceStyle = style }
         }
     }
 }

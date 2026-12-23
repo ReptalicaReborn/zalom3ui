@@ -173,9 +173,10 @@ final class ScreensTests: XCTestCase {
         XCTAssertTrue(app.switches.firstMatch.waitForExistence(timeout: patience))
         shoot("settings")
         app.buttons["Dark"].firstMatch.tap()
-        Thread.sleep(forTimeInterval: 1)
+        eventually { self.brightness() < 0.4 }
         shoot("settings-dark")
         app.buttons["System"].firstMatch.tap()
+        eventually { self.brightness() > 0.6 }
         app.swipeUp()
         tap("Leave the sample chats")
         XCTAssertTrue(app.buttons["Get QR code"].waitForExistence(timeout: patience))
@@ -269,6 +270,18 @@ final class ScreensTests: XCTestCase {
         let (width, height) = (CGFloat(image.width), CGFloat(image.height))
         let area = CGRect(x: 0, y: height * 0.35, width: width * 0.9, height: height * 0.3)
         return image.cropping(to: area).flatMap { UIImage(cgImage: $0).pngData() }
+    }
+
+    /// The average of the whole screen: 0 is black, 1 is white.
+    private func brightness() -> Double {
+        let context = CGContext(
+            data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        )
+        guard let context, let image = app.screenshot().image.cgImage else { return .nan }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return Double(context.data?.load(as: UInt8.self) ?? 0) / 255
     }
 
     /// Waits for the end of a movement. Not forever: some things on screen never stand still.

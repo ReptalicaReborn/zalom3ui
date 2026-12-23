@@ -66,7 +66,6 @@ struct SettingsScreen: View {
                 Text("This removes the login and the chats saved on this phone. Zalo can't give older 1:1 messages back.")
             }
         }
-        .preferredColorScheme(appearance.colorScheme)
     }
 
     private var connection: String {

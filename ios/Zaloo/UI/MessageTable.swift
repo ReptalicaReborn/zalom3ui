@@ -347,15 +347,18 @@ final class MessageTableView: UIView, UITableViewDelegate {
         preview(configuration)
     }
 
-    /// Only the bubble, not its whole row.
+    /// The bubble with its reactions, not its whole row.
     private func preview(_ configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
         guard let id = configuration.identifier as? NSString as String?, let bubble = scroll.bubbles[id],
               let path = source.indexPath(for: id), let row = table.cellForRow(at: path)?.contentView else { return nil }
+        // Nothing but the reactions is below a bubble.
+        let visible = CGRect(x: bubble.minX, y: bubble.minY, width: bubble.width, height: row.bounds.maxY - bubble.minY)
         let parameters = UIPreviewParameters()
         parameters.backgroundColor = .clear
-        parameters.visiblePath = UIBezierPath(roundedRect: bubble, cornerRadius: 19)
-        // In this view and not in the table, where the preview would be upside down.
-        let center = convert(CGPoint(x: row.bounds.midX, y: row.bounds.midY), from: row)
+        parameters.visiblePath = UIBezierPath(rect: visible)
+        parameters.shadowPath = UIBezierPath(roundedRect: bubble, cornerRadius: 19)
+        // The middle of what is visible. In this view and not in the table, where the preview would be upside down.
+        let center = convert(CGPoint(x: visible.midX, y: visible.midY), from: row)
         return UITargetedPreview(view: row, parameters: parameters, target: UIPreviewTarget(container: self, center: center))
     }
 }

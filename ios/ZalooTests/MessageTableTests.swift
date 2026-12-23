@@ -170,17 +170,29 @@ final class MessageTableTests: XCTestCase {
         view.menu = { _ in UIMenu() }
         show(100...160)
         settle()
-        let path = try XCTUnwrap(view.source.indexPath(for: "160"))
-        let row = view.table.rectForRow(at: path), bubble = try XCTUnwrap(scroll.bubbles["160"])
-        func menu(atX x: CGFloat) -> UIContextMenuConfiguration? {
-            view.tableView(view.table, contextMenuConfigurationForRowAt: path, point: CGPoint(x: x, y: row.midY))
-        }
-        let configuration = try XCTUnwrap(menu(atX: bubble.midX))
-        XCTAssertNil(menu(atX: bubble.maxX + 10), "Beside the bubble")
+        XCTAssertNotNil(try longPress("160") { $0.midX })
+        XCTAssertNil(try longPress("160") { $0.maxX + 10 }, "Beside the bubble")
+    }
 
-        let preview = try XCTUnwrap(view.tableView(view.table, previewForHighlightingContextMenuWithConfiguration: configuration))
-        XCTAssertEqual(preview.parameters.visiblePath?.bounds.width ?? 0, bubble.width, accuracy: 1)
-        XCTAssertEqual(preview.target.center.y, try frame(of: "160").midY, accuracy: 1, "It lifts from where the message is")
+    func testAMessageIsLiftedFromItsPlaceWithItsReactions() throws {
+        view.menu = { _ in UIMenu() }
+        for reactions in [[], [Reaction(key: "/-heart", emoji: "❤️", count: 1)]] {
+            view.show([message(159, text: "Một"), message(160, text: "Hai", reactions: reactions)])
+            settle()
+            for id in ["159", "160"] {
+                let configuration = try XCTUnwrap(longPress(id) { $0.midX })
+                let preview = try XCTUnwrap(
+                    view.tableView(view.table, previewForHighlightingContextMenuWithConfiguration: configuration)
+                )
+                let row = try frame(of: id), bubble = try XCTUnwrap(scroll.bubbles[id])
+                let visible = try XCTUnwrap(preview.parameters.visiblePath?.bounds)
+                XCTAssertEqual(visible.minX, bubble.minX, accuracy: 1)
+                XCTAssertEqual(visible.width, bubble.width, accuracy: 1)
+                XCTAssertEqual(visible.maxY, row.height, accuracy: 1)
+                XCTAssertEqual(preview.target.center.x, row.minX + visible.midX, accuracy: 1)
+                XCTAssertEqual(preview.target.center.y, row.minY + visible.midY, accuracy: 1)
+            }
+        }
     }
 
     func testAMessageThatComesTwiceIsShownOnce() throws {
@@ -194,13 +206,20 @@ final class MessageTableTests: XCTestCase {
         ids.map { message($0, text: String(repeating: "Tin nhắn số \($0). ", count: 1 + $0 * 7 % 11)) }
     }
 
-    private func message(_ id: Int, text: String) -> ChatRow {
+    private func message(_ id: Int, text: String, reactions: [Reaction] = []) -> ChatRow {
         .message(
             ChatMessage(
                 id: String(id), threadId: "1", threadKind: .user, fromId: "1", fromName: "Minh Anh", isSelf: id % 3 == 0,
-                ts: 1_700_000_000_000 + id * 60_000, msgType: "webchat", text: text
+                ts: 1_700_000_000_000 + id * 60_000, msgType: "webchat", text: text, reactions: reactions
             ), first: true, last: true
         )
+    }
+
+    /// What a long press on the message's row brings up.
+    private func longPress(_ id: String, x: (_ bubble: CGRect) -> CGFloat) throws -> UIContextMenuConfiguration? {
+        let path = try XCTUnwrap(view.source.indexPath(for: id)), bubble = try XCTUnwrap(scroll.bubbles[id])
+        let point = CGPoint(x: x(bubble), y: view.table.rectForRow(at: path).midY)
+        return view.tableView(view.table, contextMenuConfigurationForRowAt: path, point: point)
     }
 
     private func show(_ ids: ClosedRange<Int>) {
