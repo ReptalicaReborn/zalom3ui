@@ -30,13 +30,65 @@ on:
         description: TEMPORARY, let Xcode record the screen
       times:
         description: TEMPORARY, how often
+      probe:
+        description: TEMPORARY, boot or read
 
 jobs:
+  # TEMPORARY: how long does it take to read all of iOS once, and does it then start faster?
+  probe:
+    if: inputs.probe
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 40
+    env:
+      HOW: ${{ inputs.probe }}
+      NAME: ${{ inputs.device || 'iPhone 17 Pro' }}
+      IOS: ${{ inputs.ios }}
+    steps:
+      - if: inputs.xcode
+        run: sudo xcode-select --switch "/Applications/Xcode_${{ inputs.xcode }}.app"
+      - name: Probe
+        run: |
+          set +e
+          now() { date -u +%T; }
+          memory() { vm_stat | sed -n -E 's/^(Pages free|Pages active|Pages inactive|Pages speculative|File-backed pages|Anonymous pages|Pages occupied by compressor|Pageouts|Swapouts): +/\1 /p' | tr -d . | awk '{n=$NF; $NF=""; printf "%s%d MB; ", $0, n*4096/1048576} END{print ""}'; }
+          xcrun simctl list runtimes --json | jq -c '.runtimes[] | {identifier, version, runtimeRoot, isAvailable}'
+          DEVICE=$(xcrun simctl list devices available --json | jq -r --arg name "$NAME" --arg ios "$IOS" '
+            [.devices | to_entries[] | [.key | scan("[0-9]+")] as $os | .value[]
+              | select(.name == $name and ($ios == "" or $ios == ($os | join(".")))) | {id: .udid, os: ($os | map(tonumber))}]
+            | max_by(.os).id')
+          runtime=$(xcrun simctl list devices --json | jq -r --arg id "$DEVICE" '.devices | to_entries[] | select(any(.value[]; .udid == $id)).key')
+          root=$(xcrun simctl list runtimes --json | jq -r --arg id "$runtime" '.runtimes[] | select(.identifier == $id).runtimeRoot')
+          echo "$DEVICE $runtime $root"
+          mount | grep -i simul | cut -c1-200
+          ls -la ~/Library/Developer/CoreSimulator/Caches/dyld /Library/Developer/CoreSimulator/Caches/dyld/* 2>&1 | head -20
+          uptime; memory
+          if [ "$HOW" = read ]; then
+            echo "$(now) read everything"
+            find "$root" -type f -print0 > files
+            echo "$(now) $(tr -cd '\0' < files | wc -c) files"
+            xargs -0 -n 50 -P 4 cat < files | wc -c
+            echo "$(now) done"; memory
+          fi
+          echo "$(now) boot"
+          xcrun simctl bootstatus "$DEVICE" -b | tail -3
+          echo "$(now) booted"; uptime; memory
+          for i in 1 2 3 4 5 6; do sleep 20; echo "$(now) $(uptime | sed 's/.*averages*: //')"; done
+          memory
+          echo "$(now) the fonts, the symbols and the languages, while iOS is still busy"
+          for part in System/Library/Fonts System/Library/CoreServices/CoreGlyphs.bundle System/Library/LinguisticData System/Library/AccessibilityBundles usr/share; do
+            a=$(date +%s); n=$(find "$root/$part" -type f -print0 | xargs -0 cat | wc -c); echo "$part $((n / 1048576)) MB in $(($(date +%s) - a)) s"
+          done
+          echo "$(now) sizes"
+          find "$root" -type f -print0 | xargs -0 stat -f '%z %N' | sed "s#$root/##" > sizes
+          awk '{s+=$1; n++} END{printf "all: %d files, %d MB\n", n, s/1048576}' sizes
+          awk '{s=$1; sub(/^[0-9]+ /,""); n=split($0,p,"/"); k=p[1]; for(i=2;i<=3&&i<n;i++) k=k"/"p[i]; t[k]+=s} END{for(k in t) printf "%d %s\n", t[k]/1048576, k}' sizes | sort -rn | head -40
+          sort -rn sizes | head -30 | awk '{s=$1; sub(/^[0-9]+ /,""); printf "%d MB %s\n", s/1048576, $0}'
+          echo "$(now) end"; memory
   ipa:
     # A pull request from a branch of this repository already ran for its push. Trying one test or another Mac needs no new IPA.
     if: >
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
-      && (inputs.runner || 'macos-26-intel') == 'macos-26-intel' && !inputs.test
+      && (inputs.runner || 'macos-26-intel') == 'macos-26-intel' && !inputs.test && !inputs.probe
     runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
@@ -71,7 +123,7 @@ jobs:
           if-no-files-found: error
 
   simulator:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) && !inputs.probe
     runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
     env:
