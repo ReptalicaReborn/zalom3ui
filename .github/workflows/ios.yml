@@ -134,10 +134,11 @@ jobs:
           xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
           xcrun simctl io "$DEVICE" recordVideo --codec h264 --force screens/ui-tests.mp4 &
           recorder=$!
-          # What uses the processor, and where the app is.
-          [ -z "$TEST" ] || while sleep 2; do
+          # What uses the processor, and what the app waits for when a test gets nowhere for 20 seconds.
+          [ -z "$TEST" ] || while sleep 5; do
             { date +%T; ps -Aro pid,pcpu,time,comm | sed -n 1,9p; } >> screens/load.log
-            for app in $(pgrep -x Zaloo); do sample "$app" 1 -file "screens/sample-$(date +%H%M%S).txt" > /dev/null || true; done
+            [ -z "$(find screens/ui-tests.log -mtime +20s)" ] ||
+              sudo spindump Zaloo 1 20 -noFile -noBinary > "screens/stuck-$(date +%H%M%S).txt" || true
           done &
           result=0
           xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo \
