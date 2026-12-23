@@ -113,6 +113,9 @@ final class MessageTableView: UIView, UITableViewDelegate {
     private let ruler = RowCell(style: .default, reuseIdentifier: nil)
     private var isGoingToNewest = false
     private var isMenuClosing = false
+    // TEMPORARY, only to measure.
+    static var log: (String) -> Void = { _ in }
+    static var showsAtOnce = false
     /// The newest rows, if they came while a menu was closing.
     private var waiting: [ChatRow]?
 
@@ -173,7 +176,8 @@ final class MessageTableView: UIView, UITableViewDelegate {
     /// Shows `new`, oldest first.
     func show(_ new: [ChatRow]) {
         // A message that grows now, with a new reaction for example, would be cut off until its menu is gone.
-        if isMenuClosing {
+        if isMenuClosing, !Self.showsAtOnce {
+            if waiting == nil { Self.log("NEW ROWS WAIT") }
             waiting = new
             return
         }
@@ -183,6 +187,7 @@ final class MessageTableView: UIView, UITableViewDelegate {
         let old = source.snapshot().itemIdentifiers
         let fresh = Set(new.filter { rows[$0.id] != $0 }.map(\.id))
         guard new.map(\.id) != old || !fresh.isEmpty else { return }
+        Self.log("NEW ROWS SHOWN")
 
         let isAtNewest = isAtNewest
         let changed = fresh.filter { rows[$0] != nil }
@@ -362,7 +367,8 @@ final class MessageTableView: UIView, UITableViewDelegate {
     func tableView(
         _ tableView: UITableView, previewForDismissingContextMenuWithConfiguration configuration: UIContextMenuConfiguration
     ) -> UITargetedPreview? {
-        preview(configuration)
+        Self.log("ASKED WHERE THE MESSAGE GOES")
+        return preview(configuration)
     }
 
     func tableView(
@@ -371,8 +377,10 @@ final class MessageTableView: UIView, UITableViewDelegate {
     ) {
         guard let animator else { return }
         isMenuClosing = true
+        Self.log("MENU STARTS TO CLOSE")
         animator.addCompletion { [weak self] in
             guard let self else { return }
+            Self.log("MENU IS CLOSED")
             isMenuClosing = false
             if let waiting { show(waiting) }
             waiting = nil
