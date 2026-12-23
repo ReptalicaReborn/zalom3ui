@@ -151,6 +151,12 @@ final class ScreensTests: XCTestCase {
         tap("Reply")
         XCTAssertTrue(app.buttons["Cancel reply"].waitForExistence(timeout: patience))
         tap("Cancel reply")
+
+        // Scrolling with a finger on the photo doesn't open it.
+        photo.swipeDown()
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertTrue(element("message-field").isHittable)
+
         photo.tap()
         Thread.sleep(forTimeInterval: 2)
         shoot("photo")
