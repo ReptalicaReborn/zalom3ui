@@ -46,9 +46,11 @@ struct MessageTable: UIViewRepresentable {
         view.menu = menu
         view.content = content
         view.hasOlder = hasOlder
-        // Moves with the keyboard.
         let covered = UIEdgeInsets(top: covered.top, left: 0, bottom: covered.bottom, right: 0)
-        if #available(iOS 18, *) {
+        // Moves with the keyboard.
+        if view.window == nil {
+            UIView.performWithoutAnimation { view.covered = covered }
+        } else if #available(iOS 18, *) {
             context.animate { view.covered = covered }
         } else {
             UIView.animate(withDuration: context.transaction.animation == nil ? 0 : 0.25) { view.covered = covered }

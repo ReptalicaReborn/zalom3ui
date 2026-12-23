@@ -13,6 +13,13 @@ on:
   pull_request:
     paths: *paths
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Where to run the app (xcode-27 has iOS 27)
+        default: macos-26-intel
+      device:
+        description: The simulator to run it in
+        default: iPhone 17 Pro
 
 jobs:
   ipa:
@@ -53,15 +60,13 @@ jobs:
 
   simulator:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: macos-26-intel
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 60
     env:
-      DEVICE: iPhone 17 Pro
+      DEVICE: ${{ inputs.device || 'iPhone 17 Pro' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust
