@@ -19,6 +19,12 @@ extension ChatMessage {
 extension AttributedString {
     private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
+    /// The first search reads iOS' language files from disk. That happens now and in the background, or the first chat
+    /// would have to wait for it while it opens.
+    static func getReadyToFindLinks() {
+        Task.detached(priority: .userInitiated) { _ = linked("Xem ảnh ở https://zalo.me nhé.") }
+    }
+
     /// `text` with its web and mail addresses as links.
     static func linked(_ text: String) -> AttributedString {
         var rich = AttributedString(text)

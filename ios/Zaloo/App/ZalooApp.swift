@@ -11,6 +11,7 @@ struct ZalooApp: App {
         Watchdog.start(writingTo: URL.applicationSupportDirectory.appending(path: "Zaloo/stuck.log"))
         #endif
         AVAudioSession.sharedInstance().playAlongside()
+        AttributedString.getReadyToFindLinks()
     }
 
     var body: some Scene {
