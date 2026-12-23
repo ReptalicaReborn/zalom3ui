@@ -182,10 +182,7 @@ final class MessageTableView: UIView, UITableViewDelegate {
 
         rows = Dictionary(uniqueKeysWithValues: new.map { ($0.id, $0) })
         for id in fresh { heights[id] = nil }
-        if let place {
-            // What comes in below has to be measured now, or it would move the rest when it is scrolled into view.
-            for row in new.prefix(while: { $0.id != place.id }) where fresh.contains(row.id) { _ = height(of: row) }
-        }
+        if let place { measure(upTo: place.id, in: new.map(\.id)) }
         var snapshot = NSDiffableDataSourceSnapshot<Int, String>()
         snapshot.appendSections([0])
         snapshot.appendItems(new.map(\.id))
@@ -254,12 +251,21 @@ final class MessageTableView: UIView, UITableViewDelegate {
         return height
     }
 
+    /// Measures a row and those below it. If that only happened when they scroll into view, they would move the others.
+    private func measure(upTo id: String, in ids: [String]) {
+        guard let end = ids.firstIndex(of: id) else { return }
+        // Not all of a long way, which would take seconds.
+        for row in ids[...end].suffix(150).compactMap({ rows[$0] }) { _ = height(of: row) }
+    }
+
     /// Makes a change after which every row has another height.
     private func measureAgain(_ change: () -> Void) {
         let place = findPlace()
         change()
         heights = [:]
-        source.applySnapshotUsingReloadData(source.snapshot())
+        let snapshot = source.snapshot()
+        if let place { measure(upTo: place.id, in: snapshot.itemIdentifiers) }
+        source.applySnapshotUsingReloadData(snapshot)
         if let place { keep(place) } else { table.contentOffset.y = newestOffset }
     }
 
@@ -288,11 +294,11 @@ final class MessageTableView: UIView, UITableViewDelegate {
             if table.indexPathsForVisibleRows?.contains(path) == true {
                 table.scrollToRow(at: path, at: .middle, animated: true)
             } else {
-                // Twice, because the first time shows how high the rows around it really are.
-                for _ in 0..<2 {
-                    table.scrollToRow(at: path, at: .middle, animated: false)
-                    table.layoutIfNeeded()
-                }
+                measure(upTo: id, in: source.snapshot().itemIdentifiers)
+                // The table asks for the heights again.
+                UIView.performWithoutAnimation { table.performBatchUpdates(nil) }
+                table.scrollToRow(at: path, at: .middle, animated: false)
+                table.layoutIfNeeded()
             }
         }
         return true

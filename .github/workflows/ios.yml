@@ -86,7 +86,11 @@ jobs:
         run: |
           if [ -n "$IOS" ] && ! xcrun simctl list runtimes | grep -qF "iOS $IOS "; then
             xcodebuild -downloadPlatform iOS -buildVersion "$IOS" | tail -1
-            xcrun simctl create "$NAME" "$NAME" "iOS $IOS"
+            # It takes a while until it can be used.
+            for _ in {1..30}; do
+              xcrun simctl create "$NAME" "$NAME" "com.apple.CoreSimulator.SimRuntime.iOS-${IOS//./-}" && break
+              sleep 10
+            done
           fi
           DEVICE=$(xcrun simctl list devices available --json | jq -r --arg name "$NAME" --arg ios "$IOS" '
             [.devices | to_entries[] | [.key | scan("[0-9]+")] as $os | .value[]
@@ -109,6 +113,13 @@ jobs:
           xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo -only-testing ZalooTests \
             -destination "id=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO |
             tee screens/unit-tests.log | xcbeautify --renderer github-actions
+      # Readable right away, not only after the UI tests.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: zaloo-unit-tests
+          path: screens/unit-tests.log
+          if-no-files-found: ignore
       - name: UI tests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -117,7 +128,8 @@ jobs:
           # The login test accepts a code as well as the reason why there is none.
           curl -sS -m 20 -o /dev/null -w 'Zalo answers this Mac with %{http_code}\n' https://id.zalo.me/ || true
           xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
-          xcrun simctl spawn "$DEVICE" log stream --style compact --predicate 'process == "Zaloo"' > screens/app.log &
+          xcrun simctl spawn "$DEVICE" log stream --style compact \
+            --predicate 'process == "Zaloo" && subsystem != "com.apple.dt.xctest"' > screens/app.log &
           xcrun simctl io "$DEVICE" recordVideo --codec h264 --force screens/ui-tests.mp4 &
           recorder=$!
           result=0

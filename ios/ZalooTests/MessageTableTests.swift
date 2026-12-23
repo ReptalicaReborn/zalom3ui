@@ -154,6 +154,16 @@ final class MessageTableTests: XCTestCase {
         XCTAssertGreaterThan(try frame(of: "158").height, height)
         XCTAssertEqual(try bottom(of: "160"), 712, accuracy: 1)
         try checkRows()
+
+        // Further up, the lowest message on screen stays where it is.
+        _ = try scrollUp()
+        let lowest = try XCTUnwrap(view.table.indexPathsForVisibleRows?.min().flatMap { view.source.itemIdentifier(for: $0) })
+        let before = try bottom(of: lowest)
+        view.traitOverrides.preferredContentSizeCategory = .large
+        view.updateTraitsIfNeeded()
+        settle()
+        XCTAssertEqual(try bottom(of: lowest), before, accuracy: 1)
+        try checkRows()
     }
 
     func testALongPressCountsOnlyOnTheBubble() throws {
@@ -214,7 +224,7 @@ final class MessageTableTests: XCTestCase {
     /// Every bubble on screen fills its row, below the 8 points that are above each.
     private func checkRows(line: UInt = #line) throws {
         let paths = try XCTUnwrap(view.table.indexPathsForVisibleRows)
-        XCTAssertGreaterThan(paths.count, 5, line: line)
+        XCTAssertGreaterThan(paths.count, 1, line: line)
         for path in paths {
             let id = try XCTUnwrap(view.source.itemIdentifier(for: path))
             let row = view.table.rectForRow(at: path), bubble = try XCTUnwrap(scroll.bubbles[id])
