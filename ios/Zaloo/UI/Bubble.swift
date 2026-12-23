@@ -27,7 +27,12 @@ struct MessageRow: View {
                         if !isOnlyMeasured { scroll.bubbles[message.id] = frame }
                     }
                 if !message.reactions.isEmpty {
-                    Reactions(reactions: message.reactions).padding(.horizontal, 10).padding(.top, -7)
+                    Reactions(reactions: message.reactions)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ChatScroll.row)) } action: { frame in
+                            if !isOnlyMeasured { scroll.reactions[message.id] = frame }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.top, -7)
                 }
             }
             if !isMine { Spacer(minLength: 48) }
@@ -49,7 +54,9 @@ struct Bubble: View {
     }
     private var attachment: Attachment? { message.recalled ? nil : message.attachment }
 
-    private var shape: some Shape {
+    private var shape: some Shape { Self.shape(isMine: isMine, isFirst: isFirst, isLast: isLast) }
+
+    static func shape(isMine: Bool, isFirst: Bool, isLast: Bool) -> some Shape {
         let (big, small): (CGFloat, CGFloat) = (19, 5)
         return UnevenRoundedRectangle(
             topLeadingRadius: isMine || isFirst ? big : small,

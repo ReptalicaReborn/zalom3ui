@@ -185,7 +185,9 @@ final class MessageTableTests: XCTestCase {
                     view.tableView(view.table, previewForHighlightingContextMenuWithConfiguration: configuration)
                 )
                 let row = try frame(of: id), bubble = try XCTUnwrap(scroll.bubbles[id])
-                let visible = try XCTUnwrap(preview.parameters.visiblePath?.bounds)
+                let outline = try XCTUnwrap(preview.parameters.visiblePath), visible = outline.bounds
+                XCTAssertTrue(outline.contains(CGPoint(x: bubble.midX, y: bubble.midY)))
+                XCTAssertFalse(outline.contains(CGPoint(x: bubble.minX + 2, y: bubble.minY + 2)), "Beside a round corner")
                 XCTAssertEqual(visible.minX, bubble.minX, accuracy: 1)
                 XCTAssertEqual(visible.width, bubble.width, accuracy: 1)
                 XCTAssertEqual(visible.maxY, row.height, accuracy: 1)

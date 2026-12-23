@@ -18,6 +18,8 @@ final class ChatScroll {
 
     /// Where each bubble is in its row, for the menu of a long press.
     @ObservationIgnored var bubbles: [String: CGRect] = [:]
+    /// And its reactions, if it has any.
+    @ObservationIgnored var reactions: [String: CGRect] = [:]
     /// The name of a row's coordinates.
     nonisolated static let row = "row"
 }
@@ -380,16 +382,19 @@ final class MessageTableView: UIView, UITableViewDelegate {
     /// The bubble with its reactions, not its whole row.
     private func preview(_ configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
         guard let id = configuration.identifier as? NSString as String?, let bubble = scroll.bubbles[id],
+              case .message(let message, let isFirst, let isLast)? = rows[id],
               let path = source.indexPath(for: id), let row = table.cellForRow(at: path)?.contentView else { return nil }
-        // Nothing but the reactions is below a bubble.
-        let visible = CGRect(x: bubble.minX, y: bubble.minY, width: bubble.width, height: row.bounds.maxY - bubble.minY)
+        // Exactly: iOS 26 leaves everything bright that is inside.
+        var outline = Bubble.shape(isMine: message.isSelf, isFirst: isFirst, isLast: isLast).path(in: bubble)
+        if !message.reactions.isEmpty, let reactions = scroll.reactions[id] {
+            outline = outline.union(Capsule().path(in: reactions))
+        }
+        let visible = UIBezierPath(cgPath: outline.cgPath)
         let parameters = UIPreviewParameters()
         parameters.backgroundColor = .clear
-        parameters.visiblePath = UIBezierPath(rect: visible)
-        // Its place is counted from the corner of what is visible.
-        parameters.shadowPath = UIBezierPath(roundedRect: CGRect(origin: .zero, size: bubble.size), cornerRadius: 19)
+        parameters.visiblePath = visible
         // The middle of what is visible. In this view and not in the table, where the preview would be upside down.
-        let center = convert(CGPoint(x: visible.midX, y: visible.midY), from: row)
+        let center = convert(CGPoint(x: visible.bounds.midX, y: visible.bounds.midY), from: row)
         return UITargetedPreview(view: row, parameters: parameters, target: UIPreviewTarget(container: self, center: center))
     }
 }
