@@ -124,6 +124,8 @@ final class AppModel {
             if old != nil, old?.state != .loggedOut { outbox.stopWaiting() }
         }
         if screen == .login { path = [] }
+        // Whoever comes back at the moment the app pauses can be faster than the pause.
+        if new.state == .paused, isActive { Task { try? await api.resume() } }
         sendWaiting()
     }
 

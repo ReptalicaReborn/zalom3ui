@@ -200,6 +200,27 @@ final class AppModelTests: XCTestCase {
         await eventually("read") { await core.requests.contains(read) }
     }
 
+    func testThePauseOfTheBackgroundEndsOnScreen() async {
+        let core = FakeCore()
+        let app = AppModel(core: core)
+        start(app)
+        let resume = FakeCore.Request("POST", "/api/listener/resume")
+        func resumes() async -> Int { await core.requests.filter { $0 == resume }.count }
+
+        app.leftScreen()
+        core.emit(status: "paused")
+        await eventually("paused") { app.status?.state == .paused }
+        let inTheBackground = await resumes()
+        XCTAssertEqual(inTheBackground, 0)
+
+        app.becameActive()
+        await eventually("resumed") { await resumes() == 1 }
+        core.emit(status: "ready")
+        // The pause was already on its way and arrives after all.
+        core.emit(status: "paused")
+        await eventually("resumed again") { await resumes() == 2 }
+    }
+
     func testTheMemberCountIncludesMe() async {
         let group = ThreadRef(kind: .group, id: "9")
         let core = FakeCore { request in
