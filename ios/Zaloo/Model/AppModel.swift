@@ -118,7 +118,11 @@ final class AppModel {
             Task { if let prefs = try? await api.prefs() { self.prefs = prefs } }
             openChat?.markRead()
         }
-        if new.state == .loggedOut, old != nil, old?.state != .loggedOut { outbox.stopWaiting() }
+        if new.state == .loggedOut {
+            // The next login can be another account.
+            threads = []
+            if old != nil, old?.state != .loggedOut { outbox.stopWaiting() }
+        }
         if screen == .login { path = [] }
         sendWaiting()
     }

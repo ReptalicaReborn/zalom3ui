@@ -118,10 +118,10 @@ struct AttachmentCard: View {
         case "call":
             callRow
         case "poll":
-            row("chart.bar.fill", attachment.poll?.question.nonBlank ?? "Poll", "Poll · vote in the Zalo app") {}
+            row("chart.bar.fill", attachment.poll?.question.nonBlank ?? "Poll", "Poll · vote in the Zalo app")
         default:
             // A photo or video whose file is gone.
-            row("photo", "Not available any more", nil) {}
+            row("photo", "Not available any more", nil)
         }
     }
 
@@ -139,33 +139,37 @@ struct AttachmentCard: View {
         return row(
             icon, attachment.title ?? (call.video ? "Video call" : "Voice call"), attachment.duration.map(TimeText.duration),
             tint: call.missed && !isMine ? .red : nil
-        ) {}
+        )
     }
 
+    /// An icon with a title and details. A button if there is something to open.
+    @ViewBuilder
     private func row(
-        _ icon: String, _ title: String, _ details: String?, isBusy: Bool = false, tint: Color? = nil, action: @escaping () -> Void
+        _ icon: String, _ title: String, _ details: String?, isBusy: Bool = false, tint: Color? = nil, action: (() -> Void)? = nil
     ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                ZStack {
-                    if isBusy {
-                        ProgressView().tint(isMine ? .white : .accentColor)
-                    } else {
-                        Image(systemName: icon).font(.body.weight(.semibold))
-                    }
-                }
-                .foregroundStyle(tint ?? (isMine ? .white : .accentColor))
-                .frame(width: 40, height: 40)
-                .background(isMine ? Color.white.opacity(0.2) : (tint ?? .accentColor).opacity(0.14), in: .circle)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                    if let details { Text(verbatim: details).font(.footnote).opacity(0.75).lineLimit(1) }
+        let label = HStack(spacing: 10) {
+            ZStack {
+                if isBusy {
+                    ProgressView().tint(isMine ? .white : .accentColor)
+                } else {
+                    Image(systemName: icon).font(.body.weight(.semibold)).accessibilityHidden(true)
                 }
             }
-            .multilineTextAlignment(.leading)
-            .contentShape(.rect)
+            .foregroundStyle(tint ?? (isMine ? .white : .accentColor))
+            .frame(width: 40, height: 40)
+            .background(isMine ? Color.white.opacity(0.2) : (tint ?? .accentColor).opacity(0.14), in: .circle)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                if let details { Text(verbatim: details).font(.footnote).opacity(0.75).lineLimit(1) }
+            }
         }
-        .buttonStyle(.plain)
+        .multilineTextAlignment(.leading)
+        .contentShape(.rect)
+        if let action {
+            Button(action: action) { label }.buttonStyle(.plain)
+        } else {
+            label
+        }
     }
 
     private var linkCard: some View {

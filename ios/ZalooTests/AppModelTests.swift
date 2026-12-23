@@ -39,6 +39,7 @@ final class AppModelTests: XCTestCase {
         core.emit(#"{"type":"status","status":{"state":"logged_out","loggedOutReason":"elsewhere"}}"#)
         await eventually("login") { app.screen == .login }
         XCTAssertEqual(app.path, [])
+        XCTAssertEqual(app.threads, [], "The next login can be another account")
         XCTAssertEqual(app.status?.loggedOutNote, "You were logged out from another device.")
     }
 

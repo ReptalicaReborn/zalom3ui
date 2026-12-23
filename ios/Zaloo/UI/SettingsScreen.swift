@@ -37,7 +37,7 @@ struct SettingsScreen: View {
                     Section {
                         ShareLink(item: AppFiles.log) { Label("Share diagnostic log", systemImage: "ladybug") }
                     } footer: {
-                        Text("For finding problems. It has no message text.")
+                        Text("For finding problems. It has your Zalo name and some IDs in it, but no messages.")
                     }
                 }
                 Section {

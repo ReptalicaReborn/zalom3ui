@@ -82,7 +82,7 @@ struct BubbleText: View {
     var message: ChatMessage
 
     var body: some View {
-        Text(text + message.footerSpace).accessibilityLabel(Text(text))
+        Text(text + message.footerSpace).accessibilityLabel(Text(text)).accessibilityHidden(text.characters.isEmpty)
     }
 }
 
