@@ -7,17 +7,24 @@ import UniformTypeIdentifiers
 final class MediaStore: @unchecked Sendable {
     static let shared = MediaStore()
 
-    private let session: URLSession
     private let pictures = NSCache<NSString, UIImage>()
-
-    private init() {
+    /// Made with the first download and not with the store, which is made while a screen is drawn: that can't wait for files.
+    private static let session: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 300 << 20)
         // A picture's link never changes its content.
         configuration.requestCachePolicy = .returnCacheDataElseLoad
-        session = URLSession(configuration: configuration)
+        return URLSession(configuration: configuration)
+    }()
+    /// The folder for downloaded files, without the ones of the last time.
+    private static let previews: URL = {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "previews")
+        try? FileManager.default.removeItem(at: folder)
+        return folder
+    }()
+
+    private init() {
         pictures.totalCostLimit = 80 << 20
-        try? FileManager.default.removeItem(at: Self.previews)
     }
 
     /// The picture if it is already in memory.
@@ -35,7 +42,7 @@ final class MediaStore: @unchecked Sendable {
 
     func data(_ url: URL) async throws -> Data {
         if let file = SampleMedia.file(for: url) { return try Data(contentsOf: file) }
-        let (data, response) = try await session.data(from: url)
+        let (data, response) = try await Self.session.data(from: url)
         try Self.check(response)
         return data
     }
@@ -47,7 +54,7 @@ final class MediaStore: @unchecked Sendable {
         if let sample = SampleMedia.file(for: url) {
             source = sample
         } else {
-            let (download, response) = try await session.download(from: url)
+            let (download, response) = try await Self.session.download(from: url)
             try Self.check(response)
             source = download
             type = response.mimeType.flatMap { UTType(mimeType: $0) }
@@ -62,8 +69,6 @@ final class MediaStore: @unchecked Sendable {
         try FileManager.default.copyItem(at: source, to: target)
         return target
     }
-
-    private static let previews = FileManager.default.temporaryDirectory.appending(path: "previews")
 
     private static func key(_ url: URL, _ pixels: Int) -> NSString {
         "\(pixels) \(url.absoluteString)" as NSString

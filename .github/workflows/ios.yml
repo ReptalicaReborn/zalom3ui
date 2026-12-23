@@ -29,10 +29,10 @@ on:
 
 jobs:
   ipa:
-    # A pull request from a branch of this repository already ran for its push. Trying another Mac needs no new IPA.
+    # A pull request from a branch of this repository already ran for its push. Trying one test or another Mac needs no new IPA.
     if: >
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
-      && (inputs.runner || 'macos-26-intel') == 'macos-26-intel'
+      && (inputs.runner || 'macos-26-intel') == 'macos-26-intel' && !inputs.test
     runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
