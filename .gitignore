@@ -3,3 +3,6 @@
 .env
 rust/target/
 
+# Xcode: per-user state and local build output
+xcuserdata/
+/build/

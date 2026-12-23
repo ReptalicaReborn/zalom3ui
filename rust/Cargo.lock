@@ -2363,6 +2363,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "zalo-ios"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "zalo-server",
+]
+
+[[package]]
 name = "zalo-media"
 version = "0.1.0"
 dependencies = [

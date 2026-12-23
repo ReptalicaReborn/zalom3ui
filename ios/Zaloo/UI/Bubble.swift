@@ -1,0 +1,305 @@
+import SwiftUI
+
+/// One message with its bubble, reactions and menu.
+struct MessageRow: View {
+    var message: ChatMessage
+    var isFirst: Bool
+    var isLast: Bool
+    var chat: ChatModel
+    /// Scrolls to the message with this id.
+    var jump: (String) -> Void
+    var confirm: (MessageAction) -> Void
+
+    private var isMine: Bool { message.isSelf }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            if isMine {
+                Spacer(minLength: 48)
+            } else if chat.ref.kind == .group {
+                Avatar(name: message.fromName, key: message.fromId, size: 30).opacity(isLast ? 1 : 0)
+            }
+            VStack(alignment: isMine ? .trailing : .leading, spacing: 0) {
+                Bubble(message: message, isFirst: isFirst, isLast: isLast, jump: jump)
+                    .contextMenu { MessageMenu(message: message, chat: chat, confirm: confirm) }
+                if !message.reactions.isEmpty {
+                    Reactions(reactions: message.reactions).padding(.horizontal, 10).padding(.top, -7)
+                }
+            }
+            if !isMine { Spacer(minLength: 48) }
+        }
+        .padding(.top, isFirst ? 8 : 2)
+    }
+}
+
+struct Bubble: View {
+    var message: ChatMessage
+    var isFirst: Bool
+    var isLast: Bool
+    var jump: (String) -> Void = { _ in }
+
+    private static let pictureWidth: CGFloat = 264
+
+    private var isMine: Bool { message.isSelf }
+    private var fill: Color { isMine ? .outgoingBubble : .incomingBubble }
+    private var senderName: String? {
+        message.threadKind == .group && !isMine && isFirst ? message.fromName.nonBlank : nil
+    }
+    private var attachment: Attachment? { message.recalled ? nil : message.attachment }
+
+    private var shape: some Shape {
+        let (big, small): (CGFloat, CGFloat) = (19, 5)
+        return UnevenRoundedRectangle(
+            topLeadingRadius: isMine || isFirst ? big : small,
+            bottomLeadingRadius: isMine || isLast ? big : small,
+            bottomTrailingRadius: !isMine || isLast ? big : small,
+            topTrailingRadius: !isMine || isFirst ? big : small,
+            style: .continuous
+        )
+    }
+
+    var body: some View {
+        if let attachment, attachment.kind == "sticker" {
+            VStack(alignment: isMine ? .trailing : .leading, spacing: 2) {
+                sender
+                Sticker(url: attachment.pictureURL)
+                BubbleFooter(message: message, backdrop: .chatBackground).foregroundStyle(.secondary)
+            }
+            .contentShape(.contextMenuPreview, .rect(cornerRadius: 16))
+        } else {
+            content
+                .foregroundStyle(isMine ? Color.white : Color.primary)
+                .tint(isMine ? Color.white : Color.accentColor)
+                .background(fill)
+                .clipShape(shape)
+                .contentShape(.contextMenuPreview, shape)
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if let attachment, attachment.isPicture {
+            VStack(alignment: .leading, spacing: 0) {
+                if senderName != nil || message.quote != nil {
+                    VStack(alignment: .leading, spacing: 4) {
+                        sender
+                        quote
+                    }
+                    .padding(EdgeInsets(top: 8, leading: 12, bottom: 6, trailing: 12))
+                }
+                Picture(attachment: attachment, width: Self.pictureWidth)
+                    .overlay(alignment: .bottomTrailing) {
+                        if attachment.caption == nil {
+                            BubbleFooter(message: message, backdrop: .black)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.5), in: .capsule)
+                                .padding(8)
+                        }
+                    }
+                if let caption = attachment.caption {
+                    BubbleText(text: .linked(caption), message: message, backdrop: fill)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+            }
+            .frame(width: Self.pictureWidth, alignment: .leading)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                sender
+                quote
+                if message.recalled {
+                    recalled
+                } else if let attachment, attachment.isShown {
+                    VStack(alignment: .trailing, spacing: 4) {
+                        AttachmentCard(attachment: attachment, isMine: isMine)
+                        BubbleFooter(message: message, backdrop: fill).opacity(0.75)
+                    }
+                } else {
+                    BubbleText(text: message.richText, message: message, backdrop: fill)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder
+    private var sender: some View {
+        if let senderName {
+            let tint = AvatarTint(key: message.fromId)
+            Text(verbatim: senderName)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(Color(light: tint.letter, dark: tint.background))
+        }
+    }
+
+    @ViewBuilder
+    private var quote: some View {
+        if let quote = message.quote {
+            Button { jump(quote.msgId) } label: {
+                QuoteLines(name: quote.fromName, text: quote.text, color: isMine ? .white : .accentColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(isMine ? Color.white.opacity(0.18) : Color.primary.opacity(0.06), in: .rect(cornerRadius: 10))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// A recalled message; what it said stays readable when it was kept.
+    @ViewBuilder
+    private var recalled: some View {
+        let kept = message.recalledText?.nonBlank ?? message.recalledAttachment?.caption
+        if let kept {
+            Label("Recalled", systemImage: "arrow.uturn.backward").font(.caption2.italic()).opacity(0.75)
+            BubbleText(text: .linked(kept), message: message, backdrop: fill).opacity(0.7)
+        } else {
+            BubbleText(text: "Message recalled", message: message, backdrop: fill).italic().opacity(0.75)
+        }
+    }
+}
+
+/// Who a reply answers and what they said, beside a colored line.
+struct QuoteLines: View {
+    var name: String
+    var text: String
+    var color: Color
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Capsule().fill(color).frame(width: 3)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: name.nonBlank ?? "Message").font(.footnote.weight(.semibold)).foregroundStyle(color)
+                Text(verbatim: text.collapsedSpaces).font(.footnote).opacity(0.8)
+            }
+            .lineLimit(1)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The reactions below a bubble: the emoji and how many there are.
+private struct Reactions: View {
+    var reactions: [Reaction]
+
+    var body: some View {
+        let count = reactions.reduce(0) { $0 + $1.count }
+        HStack(spacing: 2) {
+            Text(verbatim: reactions.sorted { $0.count > $1.count }.prefix(3).map(\.emoji).joined())
+            if count > 1 {
+                Text(verbatim: "\(count)").foregroundStyle(.secondary)
+            }
+        }
+        .font(.caption)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(reactions.contains(where: \.mine) ? Color(light: 0xDCE6FF, dark: 0x24407F) : .incomingBubble, in: .capsule)
+        .overlay { Capsule().strokeBorder(Color.chatBackground, lineWidth: 1.5) }
+        .accessibilityElement()
+        .accessibilityLabel(reactions.map { "\($0.emoji) \($0.count)" }.joined(separator: ", "))
+    }
+}
+
+/// A message of mine that Zalo hasn't confirmed yet.
+struct QueuedRow: View {
+    var message: QueuedMessage
+    var sendAgain: () -> Void
+    var delete: () -> Void
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: .leading, spacing: 4) {
+                if let quote = message.quote { QuoteLines(name: quote.fromName, text: quote.text, color: .white) }
+                Text(verbatim: message.text)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.outgoingBubble, in: .rect(cornerRadius: 19, style: .continuous))
+            .opacity(isSent ? 1 : 0.6)
+            if case .failed(let reason) = message.state {
+                Menu {
+                    Button("Send again", systemImage: "arrow.clockwise", action: sendAgain)
+                    Button("Delete", systemImage: "trash", role: .destructive, action: delete)
+                } label: {
+                    Label("Not sent: \(reason)", systemImage: "exclamationmark.circle.fill")
+                        .font(.caption)
+                        .multilineTextAlignment(.trailing)
+                }
+                .tint(.red)
+            } else {
+                Text(note).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 48)
+        .padding(.top, 8)
+    }
+
+    private var isSent: Bool {
+        if case .sent = message.state { true } else { false }
+    }
+
+    private var note: LocalizedStringKey {
+        switch message.state {
+        case .waiting: "Waiting to be sent"
+        case .sent: "Sent"
+        case .sending, .failed: "Sending…"
+        }
+    }
+}
+
+/// Something to confirm before it happens to a message.
+enum MessageAction: Identifiable {
+    case recall(ChatMessage), delete(ChatMessage)
+
+    var id: String {
+        switch self {
+        case .recall(let message): "recall \(message.id)"
+        case .delete(let message): "delete \(message.id)"
+        }
+    }
+}
+
+/// The menu of a long press.
+private struct MessageMenu: View {
+    var message: ChatMessage
+    var chat: ChatModel
+    var confirm: (MessageAction) -> Void
+
+    var body: some View {
+        if !message.recalled {
+            ControlGroup {
+                ForEach(QuickReaction.allCases) { reaction in
+                    Button { chat.react(reaction, to: message) } label: {
+                        Label { Text(verbatim: reaction.rawValue) } icon: { Image(uiImage: reaction.picture) }
+                    }
+                }
+            }
+            .controlGroupStyle(.palette)
+            Button("Reply", systemImage: "arrowshape.turn.up.left") { chat.quoting = message }
+            if let text = message.copyText {
+                Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+            }
+            if message.isSelf {
+                Button("Recall for everyone", systemImage: "arrow.uturn.backward", role: .destructive) { confirm(.recall(message)) }
+            }
+        }
+        Button("Delete for me", systemImage: "trash", role: .destructive) { confirm(.delete(message)) }
+    }
+}
+
+private extension QuickReaction {
+    /// Menus only show pictures, so the emoji is drawn into one.
+    var picture: UIImage {
+        let text = emoji as NSString
+        let font: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 24)]
+        let size = text.size(withAttributes: font)
+        return UIGraphicsImageRenderer(size: size)
+            .image { _ in text.draw(at: .zero, withAttributes: font) }
+            .withRenderingMode(.alwaysOriginal)
+    }
+}

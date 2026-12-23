@@ -1,0 +1,106 @@
+# The iPhone app: tests it in the simulator, with a picture of every screen, and packs an unsigned IPA (docs/ios.md).
+name: iOS
+
+permissions:
+  contents: read
+
+on:
+  push:
+    paths: &paths
+      - ios/**
+      - rust/**
+      - .github/workflows/ios.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+# A new push makes the runs before it pointless.
+concurrency:
+  group: ios-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    # A pull request from a branch of this repository already ran for its push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Build
+        run: >
+          xcodebuild archive -quiet -project ios/Zaloo.xcodeproj -scheme Zaloo -destination generic/platform=iOS
+          -archivePath build/Zaloo.xcarchive CODE_SIGNING_ALLOWED=NO
+      # Unsigned: AltStore, SideStore or Sideloadly signs it with the user's own Apple account while installing.
+      - name: Pack the IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R build/Zaloo.xcarchive/Products/Applications/Zaloo.app build/Payload/
+          cd build && zip -qry Zaloo.ipa Payload
+      - name: Check the IPA
+        run: |
+          app=build/Payload/Zaloo.app
+          ls -la build/Zaloo.ipa "$app"
+          plutil -p "$app/Info.plist"
+          test "$(lipo -archs "$app/Zaloo")" = arm64
+          for file in Assets.car sample-beach.jpg; do test -f "$app/$file"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zaloo-ipa
+          path: build/Zaloo.ipa
+          if-no-files-found: error
+
+  simulator:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      DEVICE: iPhone 17 Pro
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      # It finishes starting while the app compiles.
+      - run: xcrun simctl boot "$DEVICE"
+      - name: Build
+        run: >
+          xcodebuild build-for-testing -quiet -project ios/Zaloo.xcodeproj -scheme Zaloo
+          -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath build
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo -only-testing ZalooTests \
+            -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO |
+            xcbeautify --renderer github-actions
+      - name: UI tests
+        run: |
+          set -o pipefail
+          export TEST_RUNNER_SCREENSHOT_DIR="$PWD/screens"
+          mkdir -p screens
+          xcrun simctl bootstatus "$DEVICE"
+          xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+          xcrun simctl spawn "$DEVICE" log stream --style compact --predicate 'process == "Zaloo"' > screens/app.log &
+          xcrun simctl io "$DEVICE" recordVideo --codec h264 --force screens/ui-tests.mp4 &
+          recorder=$!
+          result=0
+          xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo -only-testing ZalooUITests \
+            -destination "platform=iOS Simulator,name=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO |
+            xcbeautify --renderer github-actions || result=$?
+          kill -INT "$recorder" && wait "$recorder" || true
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zaloo-screens
+          path: screens
+          if-no-files-found: ignore

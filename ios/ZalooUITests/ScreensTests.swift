@@ -1,0 +1,259 @@
+import XCTest
+
+/// Uses the app like a person would, mostly with the sample chats. Saves a picture of every screen in the folder
+/// $SCREENSHOT_DIR (TEST_RUNNER_SCREENSHOT_DIR for xcodebuild), or in the test report without one.
+@MainActor
+final class ScreensTests: XCTestCase {
+    private let app = XCUIApplication()
+
+    override func setUp() async throws {
+        continueAfterFailure = false
+    }
+
+    // MARK: Login
+
+    func testLogin() {
+        app.launch()
+        tap("How does this work?")
+        XCTAssertTrue(app.navigationBars["How to log in"].waitForExistence(timeout: 5))
+        shoot("login-help")
+        tap("Done")
+        XCTAssertTrue(app.buttons["Get QR code"].waitForExistence(timeout: 5))
+        shoot("login")
+
+        // A real code from Zalo, or the reason in plain words when this computer can't reach it.
+        tap("Get QR code")
+        let code = element("login-code")
+        let problem = element("login-problem")
+        let answer = expectation(for: NSPredicate { _, _ in code.exists || problem.exists }, evaluatedWith: nil)
+        wait(for: [answer], timeout: 40)
+        shoot("login-code")
+        XCTAssertFalse(problem.exists && problem.label.contains("http"), problem.label)
+    }
+
+    // MARK: Chats
+
+    func testChatList() {
+        openSample()
+        shoot("chats")
+
+        app.staticTexts["James Carter"].firstMatch.swipeLeft()
+        XCTAssertTrue(app.buttons["Pin"].waitForExistence(timeout: 5))
+        shoot("chats-swipe")
+        tap("Pin")
+        // Pinned chats come first, ordered by their last message.
+        let coffee = app.staticTexts["Cà phê cuối tuần ☕️"].firstMatch, james = app.staticTexts["James Carter"].firstMatch
+        let minhAnh = app.staticTexts["Minh Anh"].firstMatch
+        eventually { coffee.frame.minY < james.frame.minY && james.frame.minY < minhAnh.frame.minY }
+
+        app.staticTexts["Dự án Hoa Sen"].firstMatch.swipeLeft()
+        tap("Unmute")
+        eventually { !self.app.images["Muted"].exists }
+    }
+
+    func testSearch() {
+        openSample()
+        app.swipeDown()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        // Without Vietnamese marks, on purpose.
+        field.typeText("da nang")
+        let hit = app.staticTexts["Cậu đến Đà Nẵng chưa?"].firstMatch
+        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        shoot("search")
+        hit.tap()
+        XCTAssertTrue(message("Cậu đến Đà Nẵng chưa?").waitForExistence(timeout: 5))
+        eventually { self.message("Cậu đến Đà Nẵng chưa?").isHittable }
+        shoot("search-hit")
+    }
+
+    func testConversation() {
+        openSample()
+        open("Minh Anh")
+        XCTAssertTrue(message("Gửi thêm ảnh cho mình xem với nhé!").waitForExistence(timeout: 5))
+        eventually { self.message("Gửi thêm ảnh cho mình xem với nhé!").isHittable }
+        shoot("chat")
+
+        let field = element("message-field")
+        field.tap()
+        field.typeText("Ok! Tối nay mình gửi nhé")
+        shoot("chat-writing")
+        tap("Send")
+        XCTAssertTrue(message("Ok! Tối nay mình gửi nhé").waitForExistence(timeout: 5))
+        eventually { self.message("Ok! Tối nay mình gửi nhé").isHittable }
+        XCTAssertTrue(app.descendants(matching: .any)["Minh Anh is typing"].firstMatch.waitForExistence(timeout: 10))
+        shoot("chat-typing")
+        let reply = message("Tuyệt quá 🎉")
+        XCTAssertTrue(reply.waitForExistence(timeout: 10))
+        eventually { reply.isHittable }
+        shoot("chat-reply")
+
+        reply.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Reply"].waitForExistence(timeout: 5))
+        shoot("chat-menu")
+        app.buttons["heart"].firstMatch.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["❤️ 1"].firstMatch.waitForExistence(timeout: 5))
+
+        reply.press(forDuration: 1.2)
+        tap("Reply")
+        XCTAssertTrue(app.buttons["Cancel reply"].waitForExistence(timeout: 5))
+        shoot("chat-quoting")
+    }
+
+    /// Older messages load above the ones on screen, which must not move.
+    func testOlderMessagesDontMoveTheChat() {
+        openSample()
+        open("Minh Anh")
+        XCTAssertTrue(message("Gửi thêm ảnh cho mình xem với nhé!").waitForExistence(timeout: 5))
+        for page in 1...7 {
+            app.swipeDown()
+            waitUntilStill()
+            let before = middle()
+            Thread.sleep(forTimeInterval: 0.7)
+            XCTAssertEqual(before, middle(), "The chat moved after swipe \(page)")
+        }
+        shoot("chat-oldest")
+        XCTAssertTrue(app.buttons["Newest message"].isHittable)
+        tap("Newest message")
+        eventually { self.message("Gửi thêm ảnh cho mình xem với nhé!").isHittable }
+    }
+
+    func testCards() {
+        openSample()
+        open("Cà phê cuối tuần ☕️")
+        XCTAssertTrue(message("Quán Tây Hồ nhé, gần nhà mình 😆").waitForExistence(timeout: 5))
+        shoot("group")
+        goBack()
+        for (name, text, picture) in [
+            ("Dự án Hoa Sen", "Kế hoạch quý 1.pdf", "file-and-link"), ("Mẹ", "Missed voice call", "photo-and-call"),
+            ("James Carter", "Hoàn Kiếm, Hà Nội", "location"), ("Tiệm hoa Mai", "Xem đơn hàng", "official-account"),
+        ] {
+            open(name)
+            let card = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 5), name)
+            shoot(picture)
+            goBack()
+        }
+    }
+
+    func testPhoto() {
+        openSample()
+        open("Mẹ")
+        let photo = app.buttons["Photo"].firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 5))
+        photo.tap()
+        Thread.sleep(forTimeInterval: 2)
+        shoot("photo")
+    }
+
+    // MARK: Settings
+
+    func testSettings() {
+        openSample()
+        tap("Settings")
+        XCTAssertTrue(app.switches.firstMatch.waitForExistence(timeout: 5))
+        shoot("settings")
+        app.buttons["Dark"].firstMatch.tap()
+        Thread.sleep(forTimeInterval: 1)
+        shoot("settings-dark")
+        app.buttons["System"].firstMatch.tap()
+        app.swipeUp()
+        tap("Leave the sample chats")
+        XCTAssertTrue(app.buttons["Get QR code"].waitForExistence(timeout: 5))
+    }
+
+    func testDarkMode() {
+        app.launchArguments = ["-appearance", "dark"]
+        openSample()
+        shoot("dark-chats")
+        open("Minh Anh")
+        XCTAssertTrue(message("Gửi thêm ảnh cho mình xem với nhé!").waitForExistence(timeout: 5))
+        shoot("dark-chat")
+        goBack()
+        open("Cà phê cuối tuần ☕️")
+        XCTAssertTrue(message("Quán Tây Hồ nhé, gần nhà mình 😆").waitForExistence(timeout: 5))
+        shoot("dark-group")
+    }
+
+    func testLargeText() {
+        app.launchArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"]
+        openSample()
+        shoot("large-chats")
+        open("Minh Anh")
+        XCTAssertTrue(message("Gửi thêm ảnh cho mình xem với nhé!").waitForExistence(timeout: 5))
+        shoot("large-chat")
+    }
+
+    // MARK: Helpers
+
+    private func openSample() {
+        app.launch()
+        tap("Look around with sample chats")
+        XCTAssertTrue(app.staticTexts["Minh Anh"].firstMatch.waitForExistence(timeout: 10))
+    }
+
+    private func open(_ chat: String) {
+        app.staticTexts[chat].firstMatch.tap()
+    }
+
+    private func goBack() {
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["Tiệm hoa Mai"].firstMatch.waitForExistence(timeout: 5))
+    }
+
+    private func tap(_ button: String) {
+        let button = app.buttons[button].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 20), "No button \(button)")
+        button.tap()
+    }
+
+    private func element(_ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any)[identifier].firstMatch
+    }
+
+    /// The bubble with this text.
+    private func message(_ text: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label == %@", text)).firstMatch
+    }
+
+    private func eventually(_ condition: @escaping () -> Bool, line: UInt = #line) {
+        for _ in 0..<50 {
+            if condition() { return }
+            Thread.sleep(forTimeInterval: 0.1)
+        }
+        XCTFail("Didn't happen within 5 seconds", line: line)
+    }
+
+    /// The pixels in the middle of the screen, without the scroll bar.
+    private func middle() -> Data? {
+        guard let image = app.screenshot().image.cgImage else { return nil }
+        let (width, height) = (CGFloat(image.width), CGFloat(image.height))
+        let area = CGRect(x: 0, y: height * 0.35, width: width * 0.9, height: height * 0.3)
+        return image.cropping(to: area).flatMap { UIImage(cgImage: $0).pngData() }
+    }
+
+    private func waitUntilStill() {
+        var last = middle()
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.15)
+            let now = middle()
+            if now == last { return }
+            last = now
+        }
+    }
+
+    private func shoot(_ name: String) {
+        // Lets a transition end.
+        Thread.sleep(forTimeInterval: 0.6)
+        let picture = XCUIScreen.main.screenshot()
+        if let folder = ProcessInfo.processInfo.environment["SCREENSHOT_DIR"] {
+            try? picture.pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png"))
+        } else {
+            let attachment = XCTAttachment(screenshot: picture)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+}
