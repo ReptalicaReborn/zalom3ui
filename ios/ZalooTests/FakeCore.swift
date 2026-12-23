@@ -60,9 +60,9 @@ extension CoreResponse {
 
 @MainActor
 extension XCTestCase {
-    /// Waits until `condition` holds; fails after 5 seconds.
+    /// Waits until `condition` holds; fails after 30 seconds, because the Macs that run these tests can be very slow.
     func eventually(_ what: String, file: StaticString = #filePath, line: UInt = #line, _ condition: () async -> Bool) async {
-        let deadline = Date().addingTimeInterval(5)
+        let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
             if await condition() { return }
             try? await Task.sleep(for: .milliseconds(10))
