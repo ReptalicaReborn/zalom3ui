@@ -155,13 +155,10 @@ final class ScreensTests: XCTestCase {
         // Scrolling with a finger on the photo doesn't open it.
         photo.swipeDown()
         Thread.sleep(forTimeInterval: 1.5)
-        XCTAssertTrue(element("message-field").isHittable)
+        XCTAssertFalse(isPhotoOpen())
 
         photo.tap()
-        let field = element("message-field")
-        eventually { !field.exists || !field.isHittable }
-        // A plain background makes a tiny file.
-        eventually { (self.middle()?.count ?? 0) > 100_000 }
+        eventually { self.isPhotoOpen() }
         shoot("photo")
     }
 
@@ -264,11 +261,17 @@ final class ScreensTests: XCTestCase {
         XCTFail("Didn't happen", line: line)
     }
 
+    /// Whether a photo fills the screen from side to side. In a chat, there is little but background on the right, which
+    /// makes a tiny file.
+    private func isPhotoOpen() -> Bool { (middle(0.8...0.9)?.count ?? 0) > 40_000 }
+
     /// The pixels in the middle of the screen, without the scroll bar.
-    private func middle() -> Data? {
+    private func middle(_ part: ClosedRange<CGFloat> = 0...0.9) -> Data? {
         guard let image = app.screenshot().image.cgImage else { return nil }
         let (width, height) = (CGFloat(image.width), CGFloat(image.height))
-        let area = CGRect(x: 0, y: height * 0.35, width: width * 0.9, height: height * 0.3)
+        let area = CGRect(
+            x: width * part.lowerBound, y: height * 0.35, width: width * (part.upperBound - part.lowerBound), height: height * 0.3
+        )
         return image.cropping(to: area).flatMap { UIImage(cgImage: $0).pngData() }
     }
 
