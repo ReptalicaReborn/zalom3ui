@@ -376,7 +376,6 @@ final class MessageTableView: UIView, UITableViewDelegate {
         _ tableView: UITableView, willDisplayContextMenu configuration: UIContextMenuConfiguration,
         animator: (any UIContextMenuInteractionAnimating)?
     ) {
-        Self.log("MENU STARTS TO OPEN")
         if let id = configuration.identifier as? String { lifted.insert(id) }
     }
 
@@ -385,14 +384,12 @@ final class MessageTableView: UIView, UITableViewDelegate {
         animator: (any UIContextMenuInteractionAnimating)?
     ) {
         guard let id = configuration.identifier as? String else { return }
-        Self.log("MENU STARTS TO CLOSE")
         guard let animator else { return putBack(id) }
         animator.addCompletion { [weak self] in self?.putBack(id) }
     }
 
     /// A message is back in its row.
     private func putBack(_ id: String) {
-        Self.log("MENU IS CLOSED")
         lifted.remove(id)
         if let path = source.indexPath(for: id) { (table.cellForRow(at: path) as? RowCell)?.putBack() }
         show(latest)
@@ -421,9 +418,6 @@ final class MessageTableView: UIView, UITableViewDelegate {
         let target = UIPreviewTarget(container: self, center: convert(CGPoint(x: part.midX, y: part.midY), from: cell.contentView))
         return UITargetedPreview(view: cell.lifted, parameters: parameters, target: target)
     }
-
-    // TEMPORARY, only to measure.
-    static var log: (String) -> Void = { _ in }
 }
 
 /// What a cell shows.

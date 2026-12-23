@@ -142,8 +142,6 @@ jobs:
           kill -INT "$recorder" && wait "$recorder" || true
           cp "$(xcrun simctl get_app_container "$DEVICE" com.zalom3ui.app data)/Library/Application Support/Zaloo/zaloo.log" \
             screens/core.log || true
-          cp "$(xcrun simctl get_app_container "$DEVICE" com.zalom3ui.app data)/Library/Application Support/Zaloo/stuck.log" \
-            screens/stuck.log || true
           # Only now: these Macs are too slow to write it down all the time.
           [ "$result" = 0 ] || xcrun simctl spawn "$DEVICE" log show --style compact --last 40m \
             --predicate 'process == "Zaloo" && subsystem != "com.apple.dt.xctest"' > screens/app.log || true

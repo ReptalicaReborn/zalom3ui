@@ -6,10 +6,6 @@ struct ZalooApp: App {
     @State private var account = AppModel(core: RustCore(dataDirectory: AppFiles.data, logFile: AppFiles.log), outboxFile: AppFiles.outbox)
 
     init() {
-        // TEMPORARY
-        #if DEBUG && targetEnvironment(simulator) && arch(x86_64)
-        Watchdog.start(writingTo: URL.applicationSupportDirectory.appending(path: "Zaloo/stuck.log"))
-        #endif
         AVAudioSession.sharedInstance().playAlongside()
     }
 
