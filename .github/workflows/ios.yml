@@ -25,7 +25,7 @@ on:
       ios:
         description: Its iOS version, like 18.6 (empty takes the newest; one that isn't there is downloaded)
       test:
-        description: Only this one, like ZalooUITests/ScreensTests/testPhoto, with a record of what the app is doing (empty runs them all)
+        description: Only this one, like ZalooUITests/ScreensTests/testPhoto (empty runs them all)
 
 jobs:
   ipa:
@@ -134,12 +134,6 @@ jobs:
           xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
           xcrun simctl io "$DEVICE" recordVideo --codec h264 --force screens/ui-tests.mp4 &
           recorder=$!
-          # What uses the processor, and what the app waits for when a test gets nowhere for 20 seconds.
-          [ -z "$TEST" ] || while sleep 5; do
-            { date +%T; ps -Aro pid,pcpu,time,comm | sed -n 1,9p; } >> screens/load.log
-            [ -z "$(find screens/ui-tests.log -mtime +20s)" ] ||
-              sudo spindump Zaloo 1 20 -noFile -noBinary > "screens/stuck-$(date +%H%M%S).txt" || true
-          done &
           result=0
           xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo \
             -only-testing "${TEST:-ZalooUITests}" \
