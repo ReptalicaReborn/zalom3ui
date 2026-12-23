@@ -110,6 +110,9 @@ final class MessageTableView: UIView, UITableViewDelegate {
     /// Measures rows and is never on screen.
     private let ruler = RowCell(style: .default, reuseIdentifier: nil)
     private var isGoingToNewest = false
+    private var isMenuClosing = false
+    /// The newest rows, if they came while a menu was closing.
+    private var waiting: [ChatRow]?
 
     private static let cell = "cell"
     private static let upsideDown = CGAffineTransform(scaleX: 1, y: -1)
@@ -168,6 +171,11 @@ final class MessageTableView: UIView, UITableViewDelegate {
 
     /// Shows `new`, oldest first.
     func show(_ new: [ChatRow]) {
+        // A message that grows now, with a new reaction for example, would be cut off until its menu is gone.
+        if isMenuClosing {
+            waiting = new
+            return
+        }
         // The newest first, and no row twice: the table would crash.
         var ids = Set<String>()
         let new = new.reversed().filter { ids.insert($0.id).inserted }
@@ -347,6 +355,20 @@ final class MessageTableView: UIView, UITableViewDelegate {
         preview(configuration)
     }
 
+    func tableView(
+        _ tableView: UITableView, willEndContextMenuInteraction configuration: UIContextMenuConfiguration,
+        animator: (any UIContextMenuInteractionAnimating)?
+    ) {
+        guard let animator else { return }
+        isMenuClosing = true
+        animator.addCompletion { [weak self] in
+            guard let self else { return }
+            isMenuClosing = false
+            if let waiting { show(waiting) }
+            waiting = nil
+        }
+    }
+
     /// The bubble with its reactions, not its whole row.
     private func preview(_ configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
         guard let id = configuration.identifier as? NSString as String?, let bubble = scroll.bubbles[id],
@@ -356,7 +378,8 @@ final class MessageTableView: UIView, UITableViewDelegate {
         let parameters = UIPreviewParameters()
         parameters.backgroundColor = .clear
         parameters.visiblePath = UIBezierPath(rect: visible)
-        parameters.shadowPath = UIBezierPath(roundedRect: bubble, cornerRadius: 19)
+        // Its place is counted from the corner of what is visible.
+        parameters.shadowPath = UIBezierPath(roundedRect: CGRect(origin: .zero, size: bubble.size), cornerRadius: 19)
         // The middle of what is visible. In this view and not in the table, where the preview would be upside down.
         let center = convert(CGPoint(x: visible.midX, y: visible.midY), from: row)
         return UITargetedPreview(view: row, parameters: parameters, target: UIPreviewTarget(container: self, center: center))

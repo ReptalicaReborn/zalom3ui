@@ -195,6 +195,22 @@ final class MessageTableTests: XCTestCase {
         }
     }
 
+    func testAMessageGrowsOnlyOnceItsMenuIsGone() throws {
+        view.menu = { _ in UIMenu() }
+        view.show([message(159, text: "Một"), message(160, text: "Hai")])
+        settle()
+        let height = try frame(of: "160").height
+        let configuration = try XCTUnwrap(longPress("160") { $0.midX }), closing = Animator()
+        view.tableView(view.table, willEndContextMenuInteraction: configuration, animator: closing)
+        let heart = Reaction(key: "/-heart", emoji: "❤️", count: 1)
+        view.show([message(159, text: "Một"), message(160, text: "Hai", reactions: [heart])])
+        settle()
+        XCTAssertEqual(try frame(of: "160").height, height)
+        closing.completions.forEach { $0() }
+        settle()
+        XCTAssertGreaterThan(try frame(of: "160").height, height)
+    }
+
     func testAMessageThatComesTwiceIsShownOnce() throws {
         view.show(rows(1...5) + rows(3...5))
         XCTAssertEqual(view.source.snapshot().numberOfItems, 5)
@@ -270,4 +286,13 @@ final class MessageTableTests: XCTestCase {
         let path = try XCTUnwrap(view.source.indexPath(for: id))
         return view.convert(view.table.rectForRow(at: path), from: view.table)
     }
+}
+
+/// The end of a menu.
+private final class Animator: NSObject, UIContextMenuInteractionAnimating {
+    let previewViewController: UIViewController? = nil
+    private(set) var completions: [() -> Void] = []
+
+    func addAnimations(_ animations: @escaping () -> Void) {}
+    func addCompletion(_ completion: @escaping () -> Void) { completions.append(completion) }
 }
