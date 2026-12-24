@@ -14,9 +14,11 @@ back, and how the pieces are tested. The README has the short version; the proto
 | `rust/zalo-server` | Rust | `ZaloSession` (the logged-in account), `ChatStore` (the message cache), the call and history-sync managers, and the REST/WebSocket API on top |
 | `rust/zalo-android` | Rust | `libzalocore.so`: the JNI functions the app calls |
 | `rust/zalo-cli` | Rust | `zalom3ui-server`: the same core as a standalone HTTP server, with the web UI in `public/` |
+| `ios/`, `rust/zalo-ios` | Swift, Rust | The iPhone app and the C functions it calls, see [ios.md](ios.md). The rest of this page is about Android |
 
-There is one core, `zalo-server`, with two front doors: JNI inside the app, and TCP for the standalone server. Both go
-through the same router, so every request is validated and answered by the same code either way.
+There is one core, `zalo-server`, with three front doors: JNI inside the Android app, C functions inside the iPhone app,
+and TCP for the standalone server. All go through the same router, so every request is validated and answered by the same
+code either way.
 
 ## 2. One process, no socket
 

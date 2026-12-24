@@ -1,0 +1,172 @@
+# The iPhone app: tests it in the simulator, with a picture of every screen, and packs an unsigned IPA (docs/ios.md).
+name: iOS
+
+permissions:
+  contents: read
+
+on:
+  push:
+    paths: &paths
+      - ios/**
+      - rust/**
+      - .github/workflows/ios.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Mac to run the app on (macos-15-intel has iOS 18; macos-26 is much faster, but often none is free)
+        default: macos-26-intel
+      xcode:
+        description: Xcode there, like 26.3 (empty takes the default)
+      device:
+        description: Simulator
+        default: iPhone 17 Pro
+      ios:
+        description: Its iOS version, like 18.6 (empty takes the newest; one that isn't there is downloaded)
+      test:
+        description: Only this one, like ZalooUITests/ScreensTests/testPhoto (empty runs them all)
+
+jobs:
+  ipa:
+    # A pull request from a branch of this repository already ran for its push. Trying one test or another Mac needs no new IPA.
+    if: >
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository)
+      && (inputs.runner || 'macos-26-intel') == 'macos-26-intel' && !inputs.test
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Build
+        run: >
+          xcodebuild archive -quiet -project ios/Zaloo.xcodeproj -scheme Zaloo -destination generic/platform=iOS
+          -archivePath build/Zaloo.xcarchive CODE_SIGNING_ALLOWED=NO
+      # Unsigned: AltStore, SideStore or Sideloadly signs it with the user's own Apple account while installing.
+      - name: Pack the IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R build/Zaloo.xcarchive/Products/Applications/Zaloo.app build/Payload/
+          cd build && zip -qry Zaloo.ipa Payload
+      - name: Check the IPA
+        run: |
+          app=build/Payload/Zaloo.app
+          ls -la build/Zaloo.ipa "$app"
+          plutil -p "$app/Info.plist"
+          test "$(lipo -archs "$app/Zaloo")" = arm64
+          for file in Assets.car sample-beach.jpg; do test -f "$app/$file"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zaloo-ipa
+          path: build/Zaloo.ipa
+          if-no-files-found: error
+
+  simulator:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ${{ inputs.runner || 'macos-26-intel' }}
+    timeout-minutes: 60
+    env:
+      XCODE: ${{ inputs.xcode }}
+      NAME: ${{ inputs.device || 'iPhone 17 Pro' }}
+      IOS: ${{ inputs.ios }}
+      TEST: ${{ inputs.test }}
+    steps:
+      - if: inputs.xcode
+        run: sudo xcode-select --switch "/Applications/Xcode_$XCODE.app"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          cache-on-failure: true
+      # There is one of each name for every iOS version.
+      - name: Choose the simulator
+        run: |
+          if [ -n "$IOS" ] && ! xcrun simctl list runtimes | grep -qF "iOS $IOS "; then
+            xcodebuild -downloadPlatform iOS -buildVersion "$IOS" | tail -1
+            # It takes a while until it can be used.
+            for _ in {1..30}; do
+              xcrun simctl create "$NAME" "$NAME" "com.apple.CoreSimulator.SimRuntime.iOS-${IOS//./-}" && break
+              sleep 10
+            done
+          fi
+          DEVICE=$(xcrun simctl list devices available --json | jq -r --arg name "$NAME" --arg ios "$IOS" '
+            [.devices | to_entries[] | [.key | scan("[0-9]+")] as $os | .value[]
+              | select(.name == $name and ($ios == "" or $ios == ($os | join(".")))) | {id: .udid, os: ($os | map(tonumber))}]
+            | max_by(.os).id')
+          xcrun simctl list devices | grep "$DEVICE"
+          echo "DEVICE=$DEVICE" >> "$GITHUB_ENV"
+          mkdir screens
+      - name: Build
+        id: build
+        run: >
+          xcodebuild build-for-testing -quiet -project ios/Zaloo.xcodeproj -scheme Zaloo
+          -destination "id=$DEVICE" -derivedDataPath build
+      # Not while the app compiles: an Intel Mac is too slow for both.
+      - name: Start the simulator
+        run: |
+          xcrun simctl bootstatus "$DEVICE" -b
+          # Without Apple's push service, which the app doesn't use. On an Intel Mac it can't log in and tries again all the time:
+          # with everything it logs, that takes more than one of the four processors.
+          xcrun simctl spawn "$DEVICE" launchctl disable user/foreground/com.apple.apsd || true
+          xcrun simctl spawn "$DEVICE" launchctl bootout user/foreground/com.apple.apsd || true
+      - name: Unit tests
+        if: ${{ !inputs.test }}
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo -only-testing ZalooTests \
+            -destination "id=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO -collect-test-diagnostics never |
+            tee screens/unit-tests.log | xcbeautify --renderer github-actions
+      # Readable right away, not only after the UI tests.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: zaloo-unit-tests
+          path: screens/unit-tests.log
+          if-no-files-found: ignore
+      - name: UI tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          export TEST_RUNNER_SCREENSHOT_DIR="$PWD/screens"
+          # The login test accepts a code as well as the reason why there is none.
+          curl -sS -m 20 -o /dev/null -w 'Zalo answers this Mac with %{http_code}\n' https://id.zalo.me/ || true
+          xcrun simctl status_bar "$DEVICE" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3
+          # Not on an Intel Mac: the video takes most of its processor. The files of iOS are compressed, macOS unpacks them with
+          # its lowest priority, and so the app would wait for minutes whenever iOS reads one.
+          recorder=
+          if [ "$(uname -m)" = arm64 ]; then
+            xcrun simctl io "$DEVICE" recordVideo --codec h264 --force screens/ui-tests.mp4 &
+            recorder=$!
+          fi
+          run_tests() {
+            xcodebuild test-without-building -project ios/Zaloo.xcodeproj -scheme Zaloo \
+              -only-testing "${TEST:-ZalooUITests}" \
+              -destination "id=$DEVICE" -derivedDataPath build -parallel-testing-enabled NO -collect-test-diagnostics never |
+              tee -a screens/ui-tests.log | xcbeautify --renderer github-actions
+          }
+          result=0
+          run_tests || result=$?
+          # On a busy Mac, Xcode at times gives up before the first test: "Timed out while loading Accessibility".
+          if [ "$result" != 0 ] && ! grep -q "^Test Case .* started" screens/ui-tests.log; then
+            result=0
+            run_tests || result=$?
+          fi
+          [ -z "$recorder" ] || { kill -INT "$recorder" && wait "$recorder"; } || true
+          cp "$(xcrun simctl get_app_container "$DEVICE" com.zalom3ui.app data)/Library/Application Support/Zaloo/zaloo.log" \
+            screens/core.log || true
+          # Only now: an Intel Mac is too slow to write it down all the time.
+          [ "$result" = 0 ] || xcrun simctl spawn "$DEVICE" log show --style compact --last 40m \
+            --predicate 'process == "Zaloo" && subsystem != "com.apple.dt.xctest"' > screens/app.log || true
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: zaloo-screens
+          path: screens
+          if-no-files-found: ignore

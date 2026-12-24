@@ -6,6 +6,7 @@ members = [
     "zalo-server",
     "zalo-cli",
     "zalo-android",
+    "zalo-ios",
 ]
 
 [workspace.package]

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,8 @@ pub const DEFAULT_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0";
 
 const QR_TIMEOUT_SECS: u64 = 100;
+/// How long to wait before asking again after the connection dropped.
+const POLL_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 const QR_PAGE_HEADERS: &[(&str, &str)] = &[
     (
@@ -380,45 +383,33 @@ async fn poll_waiting_scan(
     deadline: Instant,
     abort_rx: &mut oneshot::Receiver<()>,
 ) -> Result<Option<Value>> {
-    loop {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Ok(None);
-        };
-        let form = [
-            ("code", code),
-            ("continue", "https://chat.zalo.me/"),
-            ("v", version),
-        ];
-        let req_fut = http.post_form(
-            jar,
-            ua,
-            "https://id.zalo.me/account/authen/qr/waiting-scan",
-            Some(QR_API_HEADERS_CHAT),
-            &form,
-        );
-        let resp = tokio::select! {
-            _ = &mut *abort_rx => return Err(ProtoError::QrAborted),
-            _ = tokio::time::sleep(remaining) => return Ok(None),
-            r = req_fut => r?,
-        };
-        let val: Value = resp.json().await?;
-        let err_code = val.get("error_code").and_then(|v| v.as_i64()).unwrap_or(-1);
-        if err_code == 8 {
-            debug!("waiting-scan returned error_code=8, continuing poll");
-            continue;
+    let form = [
+        ("code", code),
+        ("continue", "https://chat.zalo.me/"),
+        ("v", version),
+    ];
+    let answer = long_poll("waiting-scan", deadline, abort_rx, || async {
+        let url = "https://id.zalo.me/account/authen/qr/waiting-scan";
+        let resp = http
+            .post_form(jar, ua, url, Some(QR_API_HEADERS_CHAT), &form)
+            .await?;
+        Ok(resp.json().await?)
+    })
+    .await?;
+    let Some(val) = answer else {
+        return Ok(None);
+    };
+    if let Some(data) = val.get("data") {
+        if !data.is_null() {
+            return Ok(Some(data.clone()));
         }
-        if let Some(data) = val.get("data") {
-            if !data.is_null() {
-                return Ok(Some(data.clone()));
-            }
-        }
-        let msg = val
-            .get("error_message")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Cannot get scan result")
-            .to_string();
-        return Err(ProtoError::Login(err_code, msg));
     }
+    let msg = val
+        .get("error_message")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Cannot get scan result")
+        .to_string();
+    Err(ProtoError::Login(poll_error_code(&val), msg))
 }
 
 async fn poll_waiting_confirm(
@@ -430,36 +421,70 @@ async fn poll_waiting_confirm(
     deadline: Instant,
     abort_rx: &mut oneshot::Receiver<()>,
 ) -> Result<Option<Value>> {
+    let form = [
+        ("code", code),
+        ("gToken", ""),
+        ("gAction", "CONFIRM_QR"),
+        ("continue", "https://chat.zalo.me/"),
+        ("v", version),
+    ];
+    long_poll("waiting-confirm", deadline, abort_rx, || async {
+        let url = "https://id.zalo.me/account/authen/qr/waiting-confirm";
+        let resp = http
+            .post_form(jar, ua, url, Some(QR_API_HEADERS_CHAT), &form)
+            .await?;
+        Ok(resp.json().await?)
+    })
+    .await
+}
+
+fn poll_error_code(answer: &Value) -> i64 {
+    answer
+        .get("error_code")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(-1)
+}
+
+/// Repeats `request` until Zalo answers something other than "nothing yet" (`error_code` 8). `None` once the QR code
+/// has expired.
+///
+/// A dropped connection doesn't end the login while the code is valid: whoever confirms it in the Zalo app on the same
+/// phone has to leave this app, and iOS suspends it and cuts its connections meanwhile.
+async fn long_poll<F, Fut>(
+    what: &str,
+    deadline: Instant,
+    abort_rx: &mut oneshot::Receiver<()>,
+    mut request: F,
+) -> Result<Option<Value>>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<Value>>,
+{
+    let mut wait = Duration::ZERO;
     loop {
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             return Ok(None);
         };
-        let form = [
-            ("code", code),
-            ("gToken", ""),
-            ("gAction", "CONFIRM_QR"),
-            ("continue", "https://chat.zalo.me/"),
-            ("v", version),
-        ];
-        let req_fut = http.post_form(
-            jar,
-            ua,
-            "https://id.zalo.me/account/authen/qr/waiting-confirm",
-            Some(QR_API_HEADERS_CHAT),
-            &form,
-        );
-        let resp = tokio::select! {
+        let answer = tokio::select! {
             _ = &mut *abort_rx => return Err(ProtoError::QrAborted),
             _ = tokio::time::sleep(remaining) => return Ok(None),
-            r = req_fut => r?,
+            r = async {
+                tokio::time::sleep(wait).await;
+                request().await
+            } => r,
         };
-        let val: Value = resp.json().await?;
-        let err_code = val.get("error_code").and_then(|v| v.as_i64()).unwrap_or(-1);
-        if err_code == 8 {
-            debug!("waiting-confirm returned error_code=8, continuing poll");
-            continue;
-        }
-        return Ok(Some(val));
+        wait = match answer {
+            Ok(val) if poll_error_code(&val) == 8 => {
+                debug!("{what} returned error_code=8, continuing poll");
+                Duration::ZERO
+            }
+            Ok(val) => return Ok(Some(val)),
+            Err(ProtoError::Http(err)) if !err.is_decode() => {
+                info!("{what} lost its connection, polling again: {err}");
+                POLL_RETRY_DELAY
+            }
+            Err(err) => return Err(err),
+        };
     }
 }
 
@@ -758,5 +783,64 @@ mod tests {
         assert_eq!(extract_login_version("https://stc-zlogin.zdn.vn/main-.js"), None);
         assert_eq!(extract_login_version("https://stc-zlogin.zdn.vn/main-1.css"), None);
         assert_eq!(extract_login_version("no script here"), None);
+    }
+    /// Runs [`long_poll`] on scripted answers and returns its result with the number of requests.
+    async fn poll_script(
+        answers: Vec<Result<Value>>,
+        valid_for: Duration,
+        abort_rx: &mut oneshot::Receiver<()>,
+    ) -> (Result<Option<Value>>, usize) {
+        let mut answers = answers.into_iter();
+        let mut requests = 0;
+        let deadline = Instant::now() + valid_for;
+        let result = long_poll("test", deadline, abort_rx, || {
+            requests += 1;
+            let answer = answers.next();
+            async move {
+                match answer {
+                    Some(answer) => answer,
+                    None => std::future::pending().await,
+                }
+            }
+        })
+        .await;
+        (result, requests)
+    }
+
+    async fn dropped_connection() -> ProtoError {
+        // Nothing listens on port 1.
+        let err = reqwest::Client::new().get("http://127.0.0.1:1").send().await;
+        ProtoError::Http(err.unwrap_err())
+    }
+
+    #[tokio::test]
+    async fn qr_polling_survives_a_dropped_connection() {
+        let (_abort_tx, mut abort_rx) = oneshot::channel();
+        let confirmed = json!({ "error_code": 0 });
+        let answers = vec![
+            Ok(json!({ "error_code": 8 })),
+            Err(dropped_connection().await),
+            Ok(confirmed.clone()),
+        ];
+        let (result, requests) = poll_script(answers, Duration::from_secs(60), &mut abort_rx).await;
+        assert_eq!(result.unwrap(), Some(confirmed));
+        assert_eq!(requests, 3);
+    }
+
+    #[tokio::test]
+    async fn qr_polling_ends_with_the_code_an_abort_or_another_error() {
+        let (abort_tx, mut abort_rx) = oneshot::channel();
+        let short = Duration::from_millis(50);
+        let (result, _) = poll_script(vec![Err(dropped_connection().await)], short, &mut abort_rx).await;
+        assert!(matches!(result, Ok(None)), "the code expired");
+
+        let refused = || ProtoError::Login(-1, "no".into());
+        let (result, requests) = poll_script(vec![Err(refused())], Duration::from_secs(60), &mut abort_rx).await;
+        assert!(matches!(result, Err(ProtoError::Login(-1, _))));
+        assert_eq!(requests, 1);
+
+        abort_tx.send(()).unwrap();
+        let (result, _) = poll_script(vec![], Duration::from_secs(60), &mut abort_rx).await;
+        assert!(matches!(result, Err(ProtoError::QrAborted)));
     }
 }
