@@ -25,6 +25,7 @@ import com.zalom3ui.app.data.ServerEvent
 import com.zalom3ui.app.data.SettingsStore
 import com.zalom3ui.app.server.MessageNotifier
 import com.zalom3ui.app.ui.AppTheme
+import com.zalom3ui.app.ui.ProvideFoldableLayout
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -103,45 +104,47 @@ class CallActivity : ComponentActivity() {
         )
         setContent {
             AppTheme(appearance, reducedMotion = reducedMotion) {
-                val service by CallService.state.collectAsStateWithLifecycle()
-                val muted by CallService.muted.collectAsStateWithLifecycle()
-                val speaker by CallService.speakerOn.collectAsStateWithLifecycle()
-                val videoCall by CallService.videoCall.collectAsStateWithLifecycle()
-                val cameraOn by CallService.cameraOn.collectAsStateWithLifecycle()
-                val peerCamera by CallService.peerCameraOn.collectAsStateWithLifecycle()
-                val remoteSize by CallService.remoteSize.collectAsStateWithLifecycle()
-                val notice by CallService.notice.collectAsStateWithLifecycle()
-                CallScreen(
-                    state = CallScreenState(
-                        name = nameOf(service),
-                        callerId = callerId,
-                        avatar = avatarOf(service),
-                        phase = phaseOf(service),
-                        muted = muted,
-                        speakerOn = speaker,
-                        micDenied = micDenied,
-                        error = error,
-                        // Before the answer the call's own flag decides; afterwards the service's.
-                        video = if (service is CallState.Ringing) video else videoCall,
-                        cameraOn = cameraOn,
-                        peerCameraOn = peerCamera,
-                        remoteAspect = remoteSize?.let { (w, h) -> if (w > 0 && h > 0) w.toFloat() / h else null },
-                        notice = notice ?: if (cameraDenied) "Allow the camera in the phone's app settings to send video" else null,
-                    ),
-                    onAnswer = { answer(false) },
-                    onAnswerWithVideo = { answer(true) },
-                    onToggleCamera = { toggleCamera(cameraOn) },
-                    onSwitchCamera = CallService::switchCamera,
-                    onRemoteSurface = CallService::setRemoteSurface,
-                    onPreviewSurface = CallService::setPreviewSurface,
-                    onDecline = ::decline,
-                    onHangUp = {
-                        // Before the call service exists there is nothing to cancel.
-                        if (outgoing && CallService.state.value is CallState.Idle) finish() else CallService.hangUp(this@CallActivity)
-                    },
-                    onToggleMute = { CallService.setMuted(!muted) },
-                    onToggleSpeaker = { CallService.setSpeaker(!speaker) },
-                )
+                ProvideFoldableLayout(this@CallActivity) {
+                    val service by CallService.state.collectAsStateWithLifecycle()
+                    val muted by CallService.muted.collectAsStateWithLifecycle()
+                    val speaker by CallService.speakerOn.collectAsStateWithLifecycle()
+                    val videoCall by CallService.videoCall.collectAsStateWithLifecycle()
+                    val cameraOn by CallService.cameraOn.collectAsStateWithLifecycle()
+                    val peerCamera by CallService.peerCameraOn.collectAsStateWithLifecycle()
+                    val remoteSize by CallService.remoteSize.collectAsStateWithLifecycle()
+                    val notice by CallService.notice.collectAsStateWithLifecycle()
+                    CallScreen(
+                        state = CallScreenState(
+                            name = nameOf(service),
+                            callerId = callerId,
+                            avatar = avatarOf(service),
+                            phase = phaseOf(service),
+                            muted = muted,
+                            speakerOn = speaker,
+                            micDenied = micDenied,
+                            error = error,
+                            // Before the answer the call's own flag decides; afterwards the service's.
+                            video = if (service is CallState.Ringing) video else videoCall,
+                            cameraOn = cameraOn,
+                            peerCameraOn = peerCamera,
+                            remoteAspect = remoteSize?.let { (w, h) -> if (w > 0 && h > 0) w.toFloat() / h else null },
+                            notice = notice ?: if (cameraDenied) "Allow the camera in the phone's app settings to send video" else null,
+                        ),
+                        onAnswer = { answer(false) },
+                        onAnswerWithVideo = { answer(true) },
+                        onToggleCamera = { toggleCamera(cameraOn) },
+                        onSwitchCamera = CallService::switchCamera,
+                        onRemoteSurface = CallService::setRemoteSurface,
+                        onPreviewSurface = CallService::setPreviewSurface,
+                        onDecline = ::decline,
+                        onHangUp = {
+                            // Before the call service exists there is nothing to cancel.
+                            if (outgoing && CallService.state.value is CallState.Idle) finish() else CallService.hangUp(this@CallActivity)
+                        },
+                        onToggleMute = { CallService.setMuted(!muted) },
+                        onToggleSpeaker = { CallService.setSpeaker(!speaker) },
+                    )
+                }
             }
         }
         handle(intent, isFreshStart = savedInstanceState == null)

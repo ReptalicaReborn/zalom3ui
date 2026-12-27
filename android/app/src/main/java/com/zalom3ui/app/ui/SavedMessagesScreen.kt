@@ -19,7 +19,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -56,9 +55,10 @@ fun SavedMessagesScreen(onBack: () -> Unit, onOpen: (SavedMessage) -> Unit) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(
+        contentWindowInsets = safeSystemBarInsets(),
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            MediumFlexibleTopAppBar(
+            AdaptiveTopAppBar(
                 title = { Text("Saved messages", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
@@ -78,7 +78,8 @@ fun SavedMessagesScreen(onBack: () -> Unit, onOpen: (SavedMessage) -> Unit) {
             }
             return@Scaffold
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+        ReadableWidthContainer(maxWidth = 640.dp) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
             item(key = "search") {
                 OutlinedTextField(
                     value = query,
@@ -109,6 +110,7 @@ fun SavedMessagesScreen(onBack: () -> Unit, onOpen: (SavedMessage) -> Unit) {
                 }
                 items(list, key = { it.key }) { item -> SavedRow(item, onOpen) }
             }
+        }
         }
     }
 }

@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">Zalỏ</string>
     <string name="widget_title">Zalỏ chats</string>
+    <string name="widget_cover_title">Zalỏ chats (Cover)</string>
     <string name="widget_description">Recent chats with unread counts. Tap one to open it.</string>
     <string name="widget_preview_name_1">Mai</string>
     <string name="widget_preview_text_1">See you at 7?</string>

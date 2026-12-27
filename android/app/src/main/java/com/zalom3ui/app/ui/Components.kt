@@ -12,12 +12,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
@@ -326,16 +329,22 @@ fun StartingScreen(since: Long, error: String?, onRestart: () -> Unit, onShareLo
         }
     }
     val slow = since > 0 && now - since > SLOW_START_MS
+    val cover = LocalFoldableLayout.current.isCoverScreen
     Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(32.dp),
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .safeDrawingPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(if (cover) 20.dp else 32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         ContainedLoadingIndicator()
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(if (cover) 12.dp else 16.dp))
         Text("Starting Zalo…", style = MaterialTheme.typography.bodyLarge)
         if (slow) {
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(if (cover) 12.dp else 16.dp))
             Text(
                 "This is taking longer than it should." + (error?.let { "\n\n$it" } ?: ""),
                 style = MaterialTheme.typography.bodyMedium,
@@ -363,14 +372,20 @@ private const val SLOW_START_MS = 12_000L
 
 @Composable
 fun ConnectionErrorScreen(error: String, onRetry: () -> Unit, onSettings: () -> Unit) {
+    val cover = LocalFoldableLayout.current.isCoverScreen
     Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(32.dp),
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .safeDrawingPadding()
+            .verticalScroll(rememberScrollState())
+            .padding(if (cover) 20.dp else 32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Icon(Icons.Outlined.CloudOff, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.error)
-        Spacer(Modifier.height(16.dp))
-        Text("Can't reach the server", style = MaterialTheme.typography.titleLarge)
+        Icon(Icons.Outlined.CloudOff, null, Modifier.size(if (cover) 36.dp else 48.dp), tint = MaterialTheme.colorScheme.error)
+        Spacer(Modifier.height(if (cover) 10.dp else 16.dp))
+        Text("Can't reach the server", style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
         Spacer(Modifier.height(8.dp))
         Text(
             error,
@@ -378,7 +393,7 @@ fun ConnectionErrorScreen(error: String, onRetry: () -> Unit, onSettings: () -> 
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
         )
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(if (cover) 16.dp else 24.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(onClick = onSettings) { Text("Settings") }
             Button(onClick = onRetry) { Text("Try again") }

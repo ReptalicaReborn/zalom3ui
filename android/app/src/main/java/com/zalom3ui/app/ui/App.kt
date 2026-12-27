@@ -12,6 +12,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -42,7 +43,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -85,6 +85,7 @@ private object Routes {
 fun App(vm: AppViewModel) {
     val state by vm.state.collectAsStateWithLifecycle()
     val reducedMotionPref by vm.reducedMotion.collectAsStateWithLifecycle()
+    val layout = LocalFoldableLayout.current
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(state.error) {
         val error = state.error ?: return@LaunchedEffect
@@ -128,7 +129,12 @@ fun App(vm: AppViewModel) {
             }
             SnackbarHost(
                 snackbar,
-                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 72.dp),
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
+                    .imePadding()
+                    .padding(bottom = if (layout.isCoverScreen) 52.dp else 72.dp),
             )
         }
     }
@@ -174,9 +180,9 @@ private fun AppNav(vm: AppViewModel) {
         onDispose { nav.removeOnDestinationChangedListener(listener) }
     }
 
-    val configuration = LocalConfiguration.current
-    // Tablets (not phones turned sideways) show the chat list and the open chat side by side, like Telegram.
-    val wide = configuration.smallestScreenWidthDp >= 600 && configuration.screenWidthDp >= 700
+    val layout = LocalFoldableLayout.current
+    // Unfolded book folds, book mode, and tablets show the chat list and open chat side by side.
+    val wide = layout.isTwoPane
     val wideNow by rememberUpdatedState(wide)
     // Set by the chat-info screen's "Search" action; the chat screen consumes it and opens its search bar.
     var pendingSearch by remember { mutableStateOf(false) }
@@ -615,6 +621,10 @@ private fun AppNav(vm: AppViewModel) {
                 entry.lifecycle.addObserver(LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_DESTROY && !wideNow) vm.closeChat(ref)
                 })
+            }
+            // Returning from a pushed screen (e.g. chat info) after unfolding switches back to two-pane home.
+            LaunchedEffect(wide) {
+                if (wide) nav.popBackStack(Routes.HOME, inclusive = false)
             }
             val chat = state.chat
             if (chat == null) {

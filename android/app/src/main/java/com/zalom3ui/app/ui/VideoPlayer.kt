@@ -17,13 +17,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -325,100 +330,130 @@ fun VideoPlayerDialog(url: String, thumb: String?, onDismiss: () -> Unit, loop: 
     val hasSize = controller.videoWidth > 0 && controller.videoHeight > 0
     val showSpinner = !controller.error && (!controller.ready || controller.buffering)
     val showControls = controlsVisible || controller.error
+    val layout = LocalFoldableLayout.current
+    val hingeTopDp = layout.hingeTopPaneHeightDp
+    val playBtnSize = if (layout.isCoverScreen) 48.dp else 64.dp
+    val playIconSize = if (layout.isCoverScreen) 28.dp else 36.dp
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .pointerInput(Unit) {
-                    detectTapGestures {
-                        controlsVisible = !controlsVisible
-                        interaction++
-                    }
-                },
-        ) {
-            AndroidView(
-                factory = { ctx ->
-                    SurfaceView(ctx).apply {
-                        keepScreenOn = true
-                        holder.addCallback(object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: SurfaceHolder) {
-                                controller.setSurface(holder.surface)
-                            }
-
-                            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
-
-                            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                controller.detachSurfaceBlocking()
-                            }
-                        })
-                    }
-                },
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .then(
-                        if (hasSize) {
-                            Modifier.aspectRatio(controller.videoWidth.toFloat() / controller.videoHeight)
-                        } else {
-                            Modifier.fillMaxSize()
-                        },
-                    ),
-            )
-
-            if (!controller.firstFrame && !controller.error && thumb != null) {
-                AsyncImage(
-                    model = thumb,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-
-            if (showSpinner) {
-                CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center).size(48.dp))
-            }
-
-            if (controller.error) {
-                Column(
-                    modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+        if (hingeTopDp != null) {
+            // Tabletop / Flex mode: video in top half, persistent playback controls below the hinge.
+            Column(Modifier.fillMaxSize().background(Color.Black)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(hingeTopDp.dp)
+                        .background(Color.Black),
                 ) {
-                    Text(
-                        "Can't play this video",
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleMedium,
-                        textAlign = TextAlign.Center,
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                keepScreenOn = true
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) {
+                                        controller.setSurface(holder.surface)
+                                    }
+
+                                    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        controller.detachSurfaceBlocking()
+                                    }
+                                })
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .then(
+                                if (hasSize) {
+                                    Modifier.aspectRatio(controller.videoWidth.toFloat() / controller.videoHeight)
+                                } else {
+                                    Modifier.fillMaxSize()
+                                },
+                            ),
                     )
-                    Button(onClick = { openExternally(context, url, "video/*") }) {
-                        Text("Open in another app")
+                    if (!controller.firstFrame && !controller.error && thumb != null) {
+                        AsyncImage(
+                            model = thumb,
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    if (showSpinner) {
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center).size(44.dp))
+                    }
+                    if (controller.error) {
+                        Column(
+                            modifier = Modifier.align(Alignment.Center).padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                "Can't play this video",
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleMedium,
+                                textAlign = TextAlign.Center,
+                            )
+                            Button(onClick = { openExternally(context, url, "video/*") }) {
+                                Text("Open in another app")
+                            }
+                        }
                     }
                 }
-            }
-
-            AnimatedVisibility(
-                visible = showControls,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                Box(Modifier.fillMaxSize()) {
+                if (layout.hingeGapHeightDp > 0f) {
+                    Spacer(Modifier.height(layout.hingeGapHeightDp.dp))
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(Color(0xFF101216))
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceEvenly,
+                ) {
                     Row(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .fillMaxWidth()
-                            .statusBarsPadding()
-                            .padding(horizontal = 4.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         IconButton(onClick = onDismiss) {
                             Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
                         }
-                        Box(Modifier.weight(1f))
+                        if (!controller.error && controller.ready && !controller.buffering) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.16f),
+                                contentColor = Color.White,
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        controller.togglePlay()
+                                        interaction++
+                                    },
+                                    modifier = Modifier.size(64.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = when {
+                                            controller.completed -> Icons.Filled.Replay
+                                            isPlaying -> Icons.Filled.Pause
+                                            else -> Icons.Filled.PlayArrow
+                                        },
+                                        contentDescription = when {
+                                            controller.completed -> "Replay"
+                                            isPlaying -> "Pause"
+                                            else -> "Play"
+                                        },
+                                        modifier = Modifier.size(36.dp),
+                                    )
+                                }
+                            }
+                        }
                         IconButton(onClick = { openExternally(context, url, "video/*") }) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.OpenInNew,
@@ -427,44 +462,152 @@ fun VideoPlayerDialog(url: String, thumb: String?, onDismiss: () -> Unit, loop: 
                             )
                         }
                     }
-
-                    if (!controller.error && controller.ready && !controller.buffering) {
-                        Surface(
-                            shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.55f),
-                            contentColor = Color.White,
-                            modifier = Modifier.align(Alignment.Center),
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    controller.togglePlay()
-                                    interaction++
-                                },
-                                modifier = Modifier.size(64.dp),
-                            ) {
-                                Icon(
-                                    imageVector = when {
-                                        controller.completed -> Icons.Filled.Replay
-                                        isPlaying -> Icons.Filled.Pause
-                                        else -> Icons.Filled.PlayArrow
-                                    },
-                                    contentDescription = when {
-                                        controller.completed -> "Replay"
-                                        isPlaying -> "Pause"
-                                        else -> "Play"
-                                    },
-                                    modifier = Modifier.size(36.dp),
-                                )
-                            }
-                        }
-                    }
-
                     if (!controller.error) {
                         SeekRow(
                             controller = controller,
                             onDraggingChange = { dragging = it },
-                            modifier = Modifier.align(Alignment.BottomStart),
+                            applyNavBarPadding = false,
                         )
+                    }
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .pointerInput(Unit) {
+                        detectTapGestures {
+                            controlsVisible = !controlsVisible
+                            interaction++
+                        }
+                    },
+            ) {
+                AndroidView(
+                    factory = { ctx ->
+                        SurfaceView(ctx).apply {
+                            keepScreenOn = true
+                            holder.addCallback(object : SurfaceHolder.Callback {
+                                override fun surfaceCreated(holder: SurfaceHolder) {
+                                    controller.setSurface(holder.surface)
+                                }
+
+                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+
+                                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                    controller.detachSurfaceBlocking()
+                                }
+                            })
+                        }
+                    },
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .then(
+                            if (hasSize) {
+                                Modifier.aspectRatio(controller.videoWidth.toFloat() / controller.videoHeight)
+                            } else {
+                                Modifier.fillMaxSize()
+                            },
+                        ),
+                )
+
+                if (!controller.firstFrame && !controller.error && thumb != null) {
+                    AsyncImage(
+                        model = thumb,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                if (showSpinner) {
+                    CircularProgressIndicator(color = Color.White, modifier = Modifier.align(Alignment.Center).size(48.dp))
+                }
+
+                if (controller.error) {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        Text(
+                            "Can't play this video",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                        Button(onClick = { openExternally(context, url, "video/*") }) {
+                            Text("Open in another app")
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showControls,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    Box(Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = onDismiss) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
+                            }
+                            Box(Modifier.weight(1f))
+                            IconButton(onClick = { openExternally(context, url, "video/*") }) {
+                                Icon(
+                                    Icons.AutoMirrored.Outlined.OpenInNew,
+                                    contentDescription = "Open in another app",
+                                    tint = Color.White,
+                                )
+                            }
+                        }
+
+                        if (!controller.error && controller.ready && !controller.buffering) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.55f),
+                                contentColor = Color.White,
+                                modifier = Modifier.align(Alignment.Center),
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        controller.togglePlay()
+                                        interaction++
+                                    },
+                                    modifier = Modifier.size(playBtnSize),
+                                ) {
+                                    Icon(
+                                        imageVector = when {
+                                            controller.completed -> Icons.Filled.Replay
+                                            isPlaying -> Icons.Filled.Pause
+                                            else -> Icons.Filled.PlayArrow
+                                        },
+                                        contentDescription = when {
+                                            controller.completed -> "Replay"
+                                            isPlaying -> "Pause"
+                                            else -> "Play"
+                                        },
+                                        modifier = Modifier.size(playIconSize),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!controller.error) {
+                            SeekRow(
+                                controller = controller,
+                                onDraggingChange = { dragging = it },
+                                modifier = Modifier.align(Alignment.BottomStart),
+                            )
+                        }
                     }
                 }
             }
@@ -477,7 +620,12 @@ fun VideoPlayerDialog(url: String, thumb: String?, onDismiss: () -> Unit, loop: 
  * whole dialog.
  */
 @Composable
-private fun SeekRow(controller: VideoController, onDraggingChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+private fun SeekRow(
+    controller: VideoController,
+    onDraggingChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    applyNavBarPadding: Boolean = true,
+) {
     var dragging by remember { mutableStateOf(false) }
     var dragValue by remember { mutableStateOf(0f) }
     val total = controller.durationMs.coerceAtLeast(0)
@@ -485,7 +633,13 @@ private fun SeekRow(controller: VideoController, onDraggingChange: (Boolean) -> 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .then(
+                if (applyNavBarPadding) {
+                    Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                } else {
+                    Modifier
+                },
+            )
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

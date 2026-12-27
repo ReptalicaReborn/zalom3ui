@@ -12,21 +12,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** Width of the chat list beside the open chat: about a third of the screen, like Telegram on tablets. */
-fun listPaneWidth(screenWidthDp: Int): Dp = (screenWidthDp * 0.36f).dp.coerceIn(320.dp, 440.dp)
+/** Width of the chat list beside the open chat: scaled for unfolded book folds and tablets alike. */
+fun listPaneWidth(screenWidthDp: Int): Dp = if (screenWidthDp < 700) {
+    (screenWidthDp * 0.40f).dp.coerceIn(248.dp, 296.dp)
+} else {
+    (screenWidthDp * 0.36f).dp.coerceIn(320.dp, 440.dp)
+}
 
 /**
- * The home screen: on a phone just the chat list ([list]); on a tablet ([wide]) the list on the left and the open chat
- * ([chatPane]) on the right, with a placeholder until one is picked. [list] gets the key of the chat to highlight.
+ * The home screen: on a phone just the chat list ([list]); on an unfolded foldable or tablet ([wide]) the list on the
+ * left and the open chat ([chatPane]) on the right, snapping to a separating hinge when present.
  */
 @Composable
 fun TwoPaneHome(
@@ -40,13 +42,14 @@ fun TwoPaneHome(
         list(null)
         return
     }
+    val layout = LocalFoldableLayout.current
     // Back closes the open chat first, then leaves the app as usual.
     BackHandler(enabled = chat != null, onBack = onCloseChat)
     Row(Modifier.fillMaxSize()) {
-        Box(Modifier.width(listPaneWidth(LocalConfiguration.current.screenWidthDp)).fillMaxHeight()) {
+        Box(Modifier.width(adaptiveListPaneWidth(layout.widthDp, layout.posture)).fillMaxHeight()) {
             list(chat?.ref?.key)
         }
-        VerticalDivider()
+        HingeDividerOrGap(layout.hingeGapWidthDp)
         Box(Modifier.weight(1f).fillMaxHeight()) {
             if (chat == null) {
                 NoChatSelected()

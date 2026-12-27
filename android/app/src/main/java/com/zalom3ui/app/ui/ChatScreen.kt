@@ -35,6 +35,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.layout.aspectRatio
@@ -49,6 +50,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,22 +59,28 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
@@ -81,6 +90,7 @@ import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.outlined.MissedVideoCall
 import androidx.compose.material.icons.automirrored.outlined.PhoneMissed
 import androidx.compose.material.icons.automirrored.outlined.Reply
+import androidx.compose.material.icons.automirrored.outlined.StickyNote2
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
@@ -197,7 +207,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -411,6 +420,7 @@ private fun ChatScreenContent(
     var showShareContactSheet by rememberSaveable { mutableStateOf(false) }
     var showExportDialog by remember(chat.ref) { mutableStateOf(false) }
     var showWallpaperDialog by remember(chat.ref) { mutableStateOf(false) }
+    var showNoteDialog by remember(chat.ref) { mutableStateOf(false) }
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
     var previewMediaUris by remember(chat.ref) { mutableStateOf<List<Uri>>(emptyList()) }
     var selectedIds by remember(chat.ref) { mutableStateOf(emptySet<String>()) }
@@ -599,10 +609,18 @@ private fun ChatScreenContent(
         Modifier.fillMaxSize()
     }
 
-    Box(Modifier.fillMaxSize()) {
+    val layout = LocalFoldableLayout.current
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val paneWidthDp = maxWidth.value.roundToInt()
+        val budget = chatTopBarActionBudget(paneWidthDp, layout.isCoverScreen)
+        val showInlineCalls = !isGroup && budget != ChatTopBarCapacity.MINIMAL
+        val showInlineNote = budget == ChatTopBarCapacity.FULL
+        val showInlineSearch = budget == ChatTopBarCapacity.FULL
+
         Scaffold(
             modifier = scaffoldModifier,
             containerColor = colors.background,
+            contentWindowInsets = safeSystemBarInsets(),
             topBar = {
                 if (selectedIds.isNotEmpty()) {
                     val selectedMessages = chat.messages.filter { it.id in selectedIds }
@@ -623,6 +641,7 @@ private fun ChatScreenContent(
                 } else {
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
+                        windowInsets = safeTopBarInsets(),
                         navigationIcon = {
                             IconButton(onClick = actions.onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
                         },
@@ -635,8 +654,14 @@ private fun ChatScreenContent(
                                     .clickable(onClick = actions.onOpenInfo)
                                     .padding(vertical = 4.dp, horizontal = 2.dp),
                             ) {
-                                Avatar(chat.name, thread?.avatar.orEmpty(), key = chat.ref.key, isGroup = isGroup, size = 36.dp)
-                                Spacer(Modifier.width(12.dp))
+                                Avatar(
+                                    chat.name,
+                                    thread?.avatar.orEmpty(),
+                                    key = chat.ref.key,
+                                    isGroup = isGroup,
+                                    size = if (budget == ChatTopBarCapacity.MINIMAL) 30.dp else 36.dp,
+                                )
+                                Spacer(Modifier.width(if (budget == ChatTopBarCapacity.MINIMAL) 8.dp else 12.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(displayChatName(chat.name, isGroup, LocalScreenPrivacy.current.hideNames), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                                     val subtitle = when {
@@ -658,7 +683,7 @@ private fun ChatScreenContent(
                             }
                         },
                         actions = {
-                            if (!isGroup) {
+                            if (showInlineCalls) {
                                 IconButton(onClick = { context.startActivity(CallActivity.outgoingIntent(context, chat.id, chat.name, thread?.avatar, video = false)) }) {
                                     Icon(Icons.Outlined.Call, contentDescription = "Voice call")
                                 }
@@ -666,11 +691,15 @@ private fun ChatScreenContent(
                                     Icon(Icons.Outlined.Videocam, contentDescription = "Video call")
                                 }
                             }
-                            ChatNoteButton(chat.ref)
-                            IconButton(onClick = {
-                                if (searching) closeSearch() else searching = true
-                            }) {
-                                Icon(Icons.Outlined.Search, contentDescription = "Search in chat")
+                            if (showInlineNote) {
+                                ChatNoteButton(chat.ref)
+                            }
+                            if (showInlineSearch) {
+                                IconButton(onClick = {
+                                    if (searching) closeSearch() else searching = true
+                                }) {
+                                    Icon(Icons.Outlined.Search, contentDescription = "Search in chat")
+                                }
                             }
                             ChatMenu(
                                 thread = thread,
@@ -688,6 +717,17 @@ private fun ChatScreenContent(
                                 onDelete = { dialog = "delete" },
                                 onExport = { showExportDialog = true },
                                 onWallpaper = { showWallpaperDialog = true },
+                                onVoiceCall = if (!isGroup && !showInlineCalls) {
+                                    { context.startActivity(CallActivity.outgoingIntent(context, chat.id, chat.name, thread?.avatar, video = false)) }
+                                } else {
+                                    null
+                                },
+                                onVideoCall = if (!isGroup && !showInlineCalls) {
+                                    { context.startActivity(CallActivity.outgoingIntent(context, chat.id, chat.name, thread?.avatar, video = true)) }
+                                } else {
+                                    null
+                                },
+                                onOpenNote = if (!showInlineNote) ({ showNoteDialog = true }) else null,
                             )
                         },
                     )
@@ -969,6 +1009,9 @@ private fun ChatScreenContent(
             },
         )
     }
+    if (showNoteDialog) {
+        ChatNoteDialog(chat.ref) { showNoteDialog = false }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -982,6 +1025,7 @@ private fun SelectionTopBar(
 ) {
     TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        windowInsets = safeTopBarInsets(),
         navigationIcon = {
             IconButton(onClick = onClose) {
                 Icon(Icons.Outlined.Close, contentDescription = "Clear selection")
@@ -1013,8 +1057,9 @@ private fun MediaPreviewSheet(
     onSend: (List<Uri>, String) -> Unit,
 ) {
     val colors = LocalChatColors.current
+    val layout = LocalFoldableLayout.current
     var caption by rememberSaveable { mutableStateOf("") }
-    val previewMaxHeight = (LocalConfiguration.current.screenHeightDp * 0.38f).dp
+    val previewMaxHeight = (layout.heightDp * 0.38f).dp.coerceIn(88.dp, 280.dp)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -1022,6 +1067,7 @@ private fun MediaPreviewSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1140,12 +1186,37 @@ private fun ChatMenu(
     onDelete: () -> Unit,
     onExport: () -> Unit,
     onWallpaper: () -> Unit,
+    onVoiceCall: (() -> Unit)? = null,
+    onVideoCall: (() -> Unit)? = null,
+    onOpenNote: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = "Chat options") }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (onVoiceCall != null) {
+                MenuEntry("Voice call", Icons.Outlined.Call) {
+                    open = false
+                    onVoiceCall()
+                }
+            }
+            if (onVideoCall != null) {
+                MenuEntry("Video call", Icons.Outlined.Videocam) {
+                    open = false
+                    onVideoCall()
+                }
+            }
+            if (onOpenNote != null) {
+                ChatNotes.init(context)
+                val notesOn by ChatNotes.enabled.collectAsState()
+                if (notesOn) {
+                    MenuEntry("Chat note", Icons.AutoMirrored.Outlined.StickyNote2) {
+                        open = false
+                        onOpenNote()
+                    }
+                }
+            }
             MenuEntry("Search in chat", Icons.Outlined.Search) {
                 open = false
                 onSearch()
@@ -1334,12 +1405,18 @@ private fun MessageList(
         lastSeenNewestId = newestId
     }
 
+    val layout = LocalFoldableLayout.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val maxBubble = maxWidth * 0.78f
+        val maxBubble = adaptiveBubbleMaxWidth(maxWidth)
+        val hPad = when {
+            layout.isCoverScreen || maxWidth < 340.dp -> 6.dp
+            maxWidth >= 600.dp -> 16.dp
+            else -> 8.dp
+        }
         LazyColumn(
             state = listState,
             reverseLayout = true,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(horizontal = hPad, vertical = 12.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
             if (typing != null) {
@@ -2228,7 +2305,8 @@ private fun MessageRow(
     val scope = rememberCoroutineScope()
     var dragOffset by remember { mutableFloatStateOf(0f) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
-    val threshold = with(LocalDensity.current) { 64.dp.toPx() }
+    val compactRow = maxBubble < 290.dp
+    val threshold = with(LocalDensity.current) { (if (compactRow) 48.dp else 64.dp).toPx() }
     val currentOnSwipeReply by rememberUpdatedState(onSwipeReply)
     val settleSpec: FiniteAnimationSpec<Float> = MaterialTheme.motionScheme.fastSpatialSpec()
     val currentSettleSpec by rememberUpdatedState(settleSpec)
@@ -2345,8 +2423,8 @@ private fun MessageRow(
                 verticalAlignment = Alignment.Bottom,
             ) {
                 if (isGroup && !self) {
-                    Box(Modifier.width(36.dp)) {
-                        if (lastOfRun) Avatar(msg.fromName, "", key = msg.fromId, isGroup = false, size = 28.dp)
+                    Box(Modifier.width(if (compactRow) 30.dp else 36.dp)) {
+                        if (lastOfRun) Avatar(msg.fromName, "", key = msg.fromId, isGroup = false, size = if (compactRow) 24.dp else 28.dp)
                     }
                 }
                 Column(
@@ -2836,11 +2914,19 @@ private fun ReactionsDetailsSheet(
     onDismiss: () -> Unit,
 ) {
     val sorted = remember(msg.reactions) { msg.reactions.sortedByDescending { it.count } }
+    val layout = LocalFoldableLayout.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 24.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = adaptiveSheetMaxHeightDp(layout.heightDp))
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp),
+        ) {
             Text(
                 "Reactions",
                 style = MaterialTheme.typography.titleMedium,
@@ -2925,6 +3011,11 @@ private fun FocusedMessageOverlay(
         animationSpec = fastSpatial,
         label = "previewScale",
     )
+    val layout = LocalFoldableLayout.current
+    val compactOverlay = layout.isCoverScreen || layout.isNarrowWidth
+    val reactionSize = if (compactOverlay) 38.dp else 44.dp
+    val reactionFont = if (compactOverlay) 20.sp else 24.sp
+    val previewMaxHeight = (layout.heightDp * 0.42f).dp.coerceIn(96.dp, 360.dp)
 
     Box(
         Modifier
@@ -2935,14 +3026,13 @@ private fun FocusedMessageOverlay(
                 indication = null,
                 onClick = onDismiss,
             )
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 16.dp),
+            .safeDrawingPadding()
+            .padding(horizontal = if (compactOverlay) 12.dp else 16.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             horizontalAlignment = if (msg.isSelf) Alignment.End else Alignment.Start,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(if (layout.isCoverScreen) 10.dp else 14.dp),
             modifier = Modifier.fillMaxWidth(),
         ) {
             if (!msg.recalled) {
@@ -2952,7 +3042,9 @@ private fun FocusedMessageOverlay(
                     shadowElevation = 6.dp,
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = if (compactOverlay) 6.dp else 8.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         QUICK_REACTIONS.forEachIndexed { index, (key, emoji) ->
@@ -2964,7 +3056,7 @@ private fun FocusedMessageOverlay(
                             }
                             Box(
                                 Modifier
-                                    .size(44.dp)
+                                    .size(reactionSize)
                                     .graphicsLayer {
                                         scaleX = scale.value
                                         scaleY = scale.value
@@ -2973,10 +3065,10 @@ private fun FocusedMessageOverlay(
                                     .background(if (mine) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                                     .clickable { onReact(key) },
                                 contentAlignment = Alignment.Center,
-                            ) { Text(emoji, fontSize = 24.sp) }
+                            ) { Text(emoji, fontSize = reactionFont) }
                         }
                         // Optional custom reactions (Settings → Extras → Messages): any emoji or short text.
-                        CustomReactionButton(onPicked = { icon -> onReact(CUSTOM_REACTION_PREFIX + icon) })
+                        CustomReactionButton(size = reactionSize, onPicked = { icon -> onReact(CUSTOM_REACTION_PREFIX + icon) })
                     }
                 }
             }
@@ -2984,6 +3076,8 @@ private fun FocusedMessageOverlay(
             Box(
                 Modifier
                     .widthIn(max = 310.dp)
+                    .heightIn(max = previewMaxHeight)
+                    .verticalScroll(rememberScrollState())
                     .graphicsLayer {
                         scaleX = previewScale
                         scaleY = previewScale
@@ -3010,51 +3104,56 @@ private fun FocusedMessageOverlay(
                 expanded = true,
                 colors = FloatingToolbarDefaults.standardFloatingToolbarColors(),
             ) {
-                if (!msg.recalled) {
-                    ToolbarActionItem("Reply", Icons.AutoMirrored.Outlined.Reply) { onAction(MessageAction.REPLY) }
-                    if (msg.text.isNotBlank() && msg.attachment == null) {
-                        ToolbarActionItem("Copy", Icons.Outlined.ContentCopy) { onAction(MessageAction.COPY) }
-                    }
-                    ToolbarActionItem("Forward", Icons.AutoMirrored.Outlined.Forward) { onAction(MessageAction.FORWARD) }
-                    // Optional (Settings → Extras → Translation).
-                    MessageTranslation.init(LocalContext.current)
-                    val translateOn by MessageTranslation.enabled.collectAsState()
-                    if (translateOn && TranslationRules.canTranslateManually(msg.text, msg.isText)) {
-                        ToolbarActionItem("Translate", Icons.Outlined.Translate) { onAction(MessageAction.TRANSLATE) }
-                    }
-                    // Stars the sticker for the optional favorites row (Settings → Extras → Stickers).
-                    val stickerExtras = StickerExtrasStore.get(LocalContext.current)
-                    val ref = msg.attachment?.sticker
-                    val stickerUrl = msg.attachment?.remoteThumb
-                    if (stickerExtras.enabled && msg.attachment?.kind == "sticker" && ref != null && stickerUrl != null) {
-                        val starred = stickerExtras.book.isFavorite(ref.id)
-                        ToolbarActionItem(if (starred) "Unfavorite" else "Favorite", if (starred) Icons.Filled.Star else Icons.Outlined.StarBorder) {
-                            stickerExtras.toggleFavorite(StickerInfo(ref.id, ref.catId, ref.type, stickerUrl))
-                            onDismiss()
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!msg.recalled) {
+                        ToolbarActionItem("Reply", Icons.AutoMirrored.Outlined.Reply) { onAction(MessageAction.REPLY) }
+                        if (msg.text.isNotBlank() && msg.attachment == null) {
+                            ToolbarActionItem("Copy", Icons.Outlined.ContentCopy) { onAction(MessageAction.COPY) }
+                        }
+                        ToolbarActionItem("Forward", Icons.AutoMirrored.Outlined.Forward) { onAction(MessageAction.FORWARD) }
+                        // Optional (Settings → Extras → Translation).
+                        MessageTranslation.init(LocalContext.current)
+                        val translateOn by MessageTranslation.enabled.collectAsState()
+                        if (translateOn && TranslationRules.canTranslateManually(msg.text, msg.isText)) {
+                            ToolbarActionItem("Translate", Icons.Outlined.Translate) { onAction(MessageAction.TRANSLATE) }
+                        }
+                        // Stars the sticker for the optional favorites row (Settings → Extras → Stickers).
+                        val stickerExtras = StickerExtrasStore.get(LocalContext.current)
+                        val ref = msg.attachment?.sticker
+                        val stickerUrl = msg.attachment?.remoteThumb
+                        if (stickerExtras.enabled && msg.attachment?.kind == "sticker" && ref != null && stickerUrl != null) {
+                            val starred = stickerExtras.book.isFavorite(ref.id)
+                            ToolbarActionItem(if (starred) "Unfavorite" else "Favorite", if (starred) Icons.Filled.Star else Icons.Outlined.StarBorder) {
+                                stickerExtras.toggleFavorite(StickerInfo(ref.id, ref.catId, ref.type, stickerUrl))
+                                onDismiss()
+                            }
+                        }
+                        // Optional "My stickers" (Settings → Extras → Stickers): keep a received picture for re-sending.
+                        val savable = msg.attachment?.takeIf { it.renderer().let { r -> r == MediaRenderer.PHOTO || r == MediaRenderer.ANIMATED_IMAGE } }?.let { it.remoteHref ?: it.remoteThumb }
+                        if (savable != null && MyStickerStore.get(LocalContext.current).enabled) {
+                            val saveAsSticker = rememberSaveAsSticker(savable, onDismiss)
+                            ToolbarActionItem("Save as sticker", Icons.Outlined.AddPhotoAlternate) { saveAsSticker() }
+                        }
+                        // Optional (Settings → Extras → Notes & reminders).
+                        if (remindersEnabled()) {
+                            ToolbarActionItem("Remind me", Icons.Outlined.AddAlert) { onAction(MessageAction.REMIND) }
+                        }
+                        if (canSave) {
+                            ToolbarActionItem(if (isSaved) "Unsave" else "Save", if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder) { onAction(MessageAction.SAVE) }
+                        }
+                        if (isGroup && msg.text.isNotBlank()) {
+                            ToolbarActionItem("Pin note", Icons.Outlined.PushPin) { onAction(MessageAction.PIN_NOTE) }
                         }
                     }
-                    // Optional "My stickers" (Settings → Extras → Stickers): keep a received picture for re-sending.
-                    val savable = msg.attachment?.takeIf { it.renderer().let { r -> r == MediaRenderer.PHOTO || r == MediaRenderer.ANIMATED_IMAGE } }?.let { it.remoteHref ?: it.remoteThumb }
-                    if (savable != null && MyStickerStore.get(LocalContext.current).enabled) {
-                        val saveAsSticker = rememberSaveAsSticker(savable, onDismiss)
-                        ToolbarActionItem("Save as sticker", Icons.Outlined.AddPhotoAlternate) { saveAsSticker() }
+                    ToolbarActionItem("Select", Icons.Outlined.CheckCircle) { onAction(MessageAction.SELECT) }
+                    if (!msg.recalled && msg.isSelf) {
+                        ToolbarActionItem("Recall", Icons.AutoMirrored.Outlined.Undo, destructive = true) { onAction(MessageAction.RECALL) }
                     }
-                    // Optional (Settings → Extras → Notes & reminders).
-                    if (remindersEnabled()) {
-                        ToolbarActionItem("Remind me", Icons.Outlined.AddAlert) { onAction(MessageAction.REMIND) }
-                    }
-                    if (canSave) {
-                        ToolbarActionItem(if (isSaved) "Unsave" else "Save", if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder) { onAction(MessageAction.SAVE) }
-                    }
-                    if (isGroup && msg.text.isNotBlank()) {
-                        ToolbarActionItem("Pin note", Icons.Outlined.PushPin) { onAction(MessageAction.PIN_NOTE) }
-                    }
+                    ToolbarActionItem("Delete for me", Icons.Outlined.DeleteOutline, destructive = true) { onAction(MessageAction.DELETE) }
                 }
-                ToolbarActionItem("Select", Icons.Outlined.CheckCircle) { onAction(MessageAction.SELECT) }
-                if (!msg.recalled && msg.isSelf) {
-                    ToolbarActionItem("Recall", Icons.AutoMirrored.Outlined.Undo, destructive = true) { onAction(MessageAction.RECALL) }
-                }
-                ToolbarActionItem("Delete for me", Icons.Outlined.DeleteOutline, destructive = true) { onAction(MessageAction.DELETE) }
             }
         }
     }
@@ -3285,363 +3384,420 @@ private fun Composer(
     var showCreatePoll by remember { mutableStateOf(false) }
     if (showCreatePoll) CreatePollDialog(onDismiss = { showCreatePoll = false })
     val canCreatePoll = isGroup && LocalPolls.current != null
-    val cancelThresholdPx = with(density) { 96.dp.toPx() }
-    val lockThresholdPx = with(density) { 72.dp.toPx() }
+    val layout = LocalFoldableLayout.current
+    val compactHeight = layout.isCompactHeight
+    val ultra = LocalUltraExpressive.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val paneWidthDp = maxWidth.value.roundToInt()
+        val compactComposer = layout.isCoverScreen || paneWidthDp < 360
+        val cancelThresholdPx = with(density) { (if (compactComposer) 64.dp else 96.dp).toPx() }
+        val lockThresholdPx = with(density) { (if (compactComposer) 52.dp else 72.dp).toPx() }
+        val bottomInsets = WindowInsets.navigationBars.union(
+            WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+        )
+        val buttonSize = when {
+            layout.isCoverScreen && ultra -> 52.dp
+            compactComposer -> 40.dp
+            ultra -> 116.dp
+            else -> 48.dp
+        }
+        val attachBtnSize = when {
+            layout.isCoverScreen && ultra -> 52.dp
+            compactComposer -> 40.dp
+            ultra -> 88.dp
+            else -> 48.dp
+        }
+        val actionIconSize = when {
+            layout.isCoverScreen && ultra -> 24.dp
+            compactComposer -> 20.dp
+            ultra -> 56.dp
+            else -> 24.dp
+        }
+        val attachIconSize = when {
+            layout.isCoverScreen && ultra -> 24.dp
+            compactComposer -> 20.dp
+            ultra -> 46.dp
+            else -> 26.dp
+        }
+        val rowPadH = if (compactComposer) 6.dp else 8.dp
+        val rowPadV = if (layout.isCoverScreen) 4.dp else 8.dp
+        val btnGap = if (compactComposer) 4.dp else 8.dp
+        val fieldPadV = if (compactComposer) 9.dp else 13.dp
+        val fieldPadEnd = if (compactComposer) 10.dp else 16.dp
 
-    Column(Modifier.background(colors.background).navigationBarsPadding().imePadding()) {
-        if (uploading > 0) UploadingNoteHost(threadKey, uploading)
-        if (!isRecording && disappearingTtlMs != null && disappearingTtlMs > 0L) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                DisappearingTimerChip(
-                    ttlMs = disappearingTtlMs,
-                    onClick = onOpenDisappearingTimer,
-                )
-            }
-        }
-        if (isRecording && !recordingLocked) {
-            val lockProgress = (-slideOffsetY / lockThresholdPx).coerceIn(0f, 1f)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(end = 12.dp, bottom = 4.dp),
-                contentAlignment = Alignment.CenterEnd,
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shadowElevation = 2.dp,
-                    modifier = Modifier.graphicsLayer {
-                        translationY = (slideOffsetY * 0.35f).coerceAtLeast(-28f)
-                        val s = 1f + 0.12f * lockProgress
-                        scaleX = s
-                        scaleY = s
-                    },
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.Lock,
-                            contentDescription = "Slide up to lock recording",
-                            tint = if (lockProgress > 0.7f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Icon(
-                            Icons.Filled.KeyboardArrowUp,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-            }
-        }
-        if (!isRecording && suggestions.isNotEmpty()) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
-            ) {
-                Column(Modifier.padding(vertical = 4.dp)) {
-                    suggestions.forEach { m ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable { insertMention(m) }.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Avatar(m.name, "", key = m.id, isGroup = false, size = 32.dp)
-                            Spacer(Modifier.width(12.dp))
-                            Text(m.name, style = MaterialTheme.typography.bodyLarge)
-                        }
-                    }
-                }
-            }
-        }
-        if (!isRecording && slashMatches.isNotEmpty()) QuickReplySuggestions(slashMatches, ::insertQuickReply)
-        if (showQuickList) QuickReplyPickerDialog(quickReplies, ::insertQuickReply) { showQuickList = false }
-        val ultra = LocalUltraExpressive.current
-        val buttonSize = if (ultra) 116.dp else 48.dp
-        val showSendButton = value.text.isNotBlank() || sending || (isRecording && recordingLocked)
-
-        ScheduledBanner(threadKey)
-        Row(
-            Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.Bottom,
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(colors.background)
+                .windowInsetsPadding(bottomInsets)
+                .imePadding(),
         ) {
-            if (isRecording) {
-                if (recordingLocked) {
-                    IconButton(
-                        onClick = {
-                            voiceRecorder.cancel()
-                            recordingLocked = false
-                        },
-                        modifier = Modifier.padding(end = 4.dp).size(48.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.DeleteOutline,
-                            contentDescription = "Cancel recording",
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-                VoiceRecordingBar(
-                    elapsedMs = recordingElapsedMs,
-                    amplitudes = recordingAmplitudes,
-                    locked = recordingLocked,
-                    slideCancelProgress = (-slideOffsetX / cancelThresholdPx).coerceIn(0f, 1f),
-                    slideOffsetX = slideOffsetX,
-                    modifier = Modifier.weight(1f),
-                )
-            } else {
-                FilledIconButton(
-                    onClick = {
-                        showEmoji = false
-                        keyboard?.hide()
-                        attachSheet = true
-                    },
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = colors.outgoing,
-                        contentColor = colors.onOutgoing,
-                    ),
-                    modifier = Modifier.padding(end = 8.dp).size(if (ultra) 88.dp else 48.dp),
+            if (uploading > 0) UploadingNoteHost(threadKey, uploading)
+            if (!isRecording && disappearingTtlMs != null && disappearingTtlMs > 0L) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = "Attach", modifier = Modifier.size(if (ultra) 46.dp else 26.dp))
-                }
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Column {
-                        replyTo?.let { ReplyPreview(it, onCancelReply) }
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            IconButton(onClick = {
-                                if (showEmoji) {
-                                    showEmoji = false
-                                    runCatching { focus.requestFocus() }
-                                    keyboard?.show()
-                                } else {
-                                    keyboard?.hide()
-                                    showEmoji = true
-                                }
-                            }) {
-                                Icon(
-                                    if (showEmoji) Icons.Outlined.Keyboard else Icons.Outlined.EmojiEmotions,
-                                    contentDescription = if (showEmoji) "Show keyboard" else "Emoji & stickers",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            BasicTextField(
-                                value = value,
-                                onValueChange = {
-                                    if (it.text != value.text && it.text.isNotEmpty()) onStartTyping()
-                                    updateValue(it)
-                                },
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                                maxLines = 6,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(top = 13.dp, bottom = 13.dp, end = 16.dp)
-                                    .focusRequester(focus)
-                                    .onPreviewKeyEvent { event ->
-                                        val isPlainEnter = event.type == KeyEventType.KeyDown &&
-                                            (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
-                                            !event.isShiftPressed &&
-                                            !event.isAltPressed &&
-                                            !event.isCtrlPressed
-                                        if (isPlainEnter && !sending && value.text.isNotBlank()) {
-                                            sendCurrentText()
-                                            true
-                                        } else {
-                                            false
-                                        }
-                                    },
-                                decorationBox = { inner ->
-                                    Box {
-                                        if (value.text.isEmpty()) {
-                                            Text(
-                                                "Message",
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        inner()
-                                    }
-                                },
-                            )
-                            if (quickEnabled) {
-                                IconButton(onClick = { showQuickList = true }) {
-                                    Icon(Icons.Outlined.Bolt, contentDescription = "Quick replies", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (showSendButton) {
-                val isVoiceSend = isRecording && recordingLocked
-                if (!isRecording) {
-                    ScheduleSendButton(threadKey, value.text) {
-                        value = TextFieldValue("")
-                        mentioned.clear()
-                        onDraftChange("")
-                    }
-                }
-                FilledIconButton(
-                    onClick = {
-                        if (isVoiceSend) {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            recordingLocked = false
-                            val file = voiceRecorder.stop()
-                            if (file != null) currentOnSendVoice(file)
-                        } else {
-                            sendCurrentText()
-                        }
-                    },
-                    enabled = isVoiceSend || (!sending && value.text.isNotBlank()),
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = if (ultra) Color(0xFFFF9EA8) else colors.outgoing,
-                        contentColor = if (ultra) Color(0xFF1F1114) else colors.onOutgoing,
-                        disabledContainerColor = if (ultra) Color(0xFFFF9EA8).copy(alpha = 0.72f) else colors.outgoing.copy(alpha = 0.38f),
-                        disabledContentColor = if (ultra) Color(0xFF1F1114).copy(alpha = 0.72f) else colors.onOutgoing.copy(alpha = 0.38f),
-                    ),
-                    modifier = Modifier.padding(start = 8.dp).size(buttonSize),
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = if (isVoiceSend) "Send voice message" else "Send",
-                        modifier = Modifier.size(if (ultra) 56.dp else 24.dp),
+                    DisappearingTimerChip(
+                        ttlMs = disappearingTtlMs,
+                        onClick = onOpenDisappearingTimer,
                     )
                 }
-            } else {
-                // Keep mounted through the entire press-hold-drag-release gesture so pointerInput is never cancelled.
-                val micScale by animateFloatAsState(
-                    targetValue = if (isRecording) 1.18f else 1f,
-                    animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-                    label = "micHoldScale",
-                )
-                Surface(
-                    shape = CircleShape,
-                    color = if (isRecording) MaterialTheme.colorScheme.error else if (ultra) Color(0xFFFF9EA8) else colors.outgoing,
-                    contentColor = if (isRecording) MaterialTheme.colorScheme.onError else if (ultra) Color(0xFF1F1114) else colors.onOutgoing,
-                    shadowElevation = if (isRecording) 6.dp else 0.dp,
+            }
+            if (isRecording && !recordingLocked) {
+                val lockProgress = (-slideOffsetY / lockThresholdPx).coerceIn(0f, 1f)
+                Box(
                     modifier = Modifier
-                        .padding(start = 8.dp)
-                        .size(buttonSize)
-                        .systemGestureExclusion()
-                        .graphicsLayer {
-                            scaleX = micScale
-                            scaleY = micScale
-                            if (isRecording) {
-                                translationX = slideOffsetX.coerceIn(-cancelThresholdPx * 0.45f, 0f)
-                                translationY = slideOffsetY.coerceIn(-lockThresholdPx * 0.35f, 0f)
-                            }
-                        }
-                        .pointerInput(voiceRecorder) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                val hasAudio = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.RECORD_AUDIO,
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (!hasAudio) {
-                                    currentRequestAudioPerm()
-                                    do {
-                                        val ev = awaitPointerEvent()
-                                    } while (ev.changes.any { it.pressed })
-                                    return@awaitEachGesture
-                                }
-
-                                VoicePlayback.stop()
-                                val started = voiceRecorder.start(recorderScope)
-                                if (!started) {
-                                    Toast.makeText(context, "Couldn't start recording", Toast.LENGTH_SHORT).show()
-                                    return@awaitEachGesture
-                                }
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                recordingLocked = false
-                                slideOffsetX = 0f
-                                slideOffsetY = 0f
-
-                                var totalDx = 0f
-                                var totalDy = 0f
-                                var canceledBySlide = false
-                                var lockedBySlide = false
-
-                                while (true) {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!change.pressed) {
-                                        change.consume()
-                                        break
-                                    }
-                                    val delta = change.position - change.previousPosition
-                                    totalDx += delta.x
-                                    totalDy += delta.y
-                                    slideOffsetX = totalDx.coerceAtMost(0f)
-                                    slideOffsetY = totalDy.coerceAtMost(0f)
-                                    change.consume()
-
-                                    if (totalDx <= -cancelThresholdPx) {
-                                        canceledBySlide = true
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        voiceRecorder.cancel()
-                                        break
-                                    }
-                                    if (totalDy <= -lockThresholdPx) {
-                                        lockedBySlide = true
-                                        recordingLocked = true
-                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        break
-                                    }
-                                }
-
-                                slideOffsetX = 0f
-                                slideOffsetY = 0f
-
-                                if (!canceledBySlide && !lockedBySlide) {
-                                    val file = voiceRecorder.stop()
-                                    if (file != null) {
-                                        currentOnSendVoice(file)
-                                    } else {
-                                        Toast.makeText(context, "Hold to record a voice message", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        },
+                        .fillMaxWidth()
+                        .padding(end = 12.dp, bottom = 4.dp),
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Outlined.Mic,
-                            contentDescription = "Hold to record voice message",
-                            modifier = Modifier.size(if (ultra) 56.dp else 24.dp),
-                        )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shadowElevation = 2.dp,
+                        modifier = Modifier.graphicsLayer {
+                            translationY = (slideOffsetY * 0.35f).coerceAtLeast(-28f)
+                            val s = 1f + 0.12f * lockProgress
+                            scaleX = s
+                            scaleY = s
+                        },
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.Lock,
+                                contentDescription = "Slide up to lock recording",
+                                tint = if (lockProgress > 0.7f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Icon(
+                                Icons.Filled.KeyboardArrowUp,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
                 }
             }
-        }
-        if (showEmoji && !isRecording) {
-            EmojiStickerDrawer(
-                stickers = stickers,
-                onEmoji = { emoji ->
-                    replaceSelection(emoji)
-                    onStartTyping()
-                },
-                onBackspace = { backspace() },
-                onSearchStickers = onSearchStickers,
-                onSendSticker = { sticker ->
-                    onSendSticker(sticker)
-                },
-                onSendFile = { onSendFiles(listOf(it)) },
-            )
+            if (!isRecording && suggestions.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                ) {
+                    Column(Modifier.padding(vertical = 4.dp)) {
+                        suggestions.forEach { m ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable { insertMention(m) }.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Avatar(m.name, "", key = m.id, isGroup = false, size = 32.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Text(m.name, style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
+                    }
+                }
+            }
+            if (!isRecording && slashMatches.isNotEmpty()) QuickReplySuggestions(slashMatches, ::insertQuickReply)
+            if (showQuickList) QuickReplyPickerDialog(quickReplies, ::insertQuickReply) { showQuickList = false }
+            val showSendButton = value.text.isNotBlank() || sending || (isRecording && recordingLocked)
+
+            ScheduledBanner(threadKey)
+            Row(
+                Modifier.padding(start = rowPadH, end = rowPadH, top = 4.dp, bottom = rowPadV),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                if (isRecording) {
+                    if (recordingLocked) {
+                        IconButton(
+                            onClick = {
+                                voiceRecorder.cancel()
+                                recordingLocked = false
+                            },
+                            modifier = Modifier.padding(end = 4.dp).size(buttonSize),
+                        ) {
+                            Icon(
+                                Icons.Outlined.DeleteOutline,
+                                contentDescription = "Cancel recording",
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
+                    VoiceRecordingBar(
+                        elapsedMs = recordingElapsedMs,
+                        amplitudes = recordingAmplitudes,
+                        locked = recordingLocked,
+                        slideCancelProgress = (-slideOffsetX / cancelThresholdPx).coerceIn(0f, 1f),
+                        slideOffsetX = slideOffsetX,
+                        compact = compactComposer,
+                        hideCancelLabel = paneWidthDp < 280,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    FilledIconButton(
+                        onClick = {
+                            showEmoji = false
+                            keyboard?.hide()
+                            attachSheet = true
+                        },
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = colors.outgoing,
+                            contentColor = colors.onOutgoing,
+                        ),
+                        modifier = Modifier.padding(end = btnGap).size(attachBtnSize),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = "Attach", modifier = Modifier.size(attachIconSize))
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Column {
+                            replyTo?.let { ReplyPreview(it, onCancelReply) }
+                            Row(verticalAlignment = Alignment.Bottom) {
+                                IconButton(
+                                    onClick = {
+                                        if (showEmoji) {
+                                            showEmoji = false
+                                            runCatching { focus.requestFocus() }
+                                            keyboard?.show()
+                                        } else {
+                                            keyboard?.hide()
+                                            showEmoji = true
+                                        }
+                                    },
+                                    modifier = if (compactComposer) Modifier.size(40.dp) else Modifier,
+                                ) {
+                                    Icon(
+                                        if (showEmoji) Icons.Outlined.Keyboard else Icons.Outlined.EmojiEmotions,
+                                        contentDescription = if (showEmoji) "Show keyboard" else "Emoji & stickers",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = if (compactComposer) Modifier.size(20.dp) else Modifier,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = value,
+                                    onValueChange = {
+                                        if (it.text != value.text && it.text.isNotEmpty()) onStartTyping()
+                                        updateValue(it)
+                                    },
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                                    maxLines = if (compactHeight) 2 else 6,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(top = fieldPadV, bottom = fieldPadV, end = fieldPadEnd)
+                                        .focusRequester(focus)
+                                        .onPreviewKeyEvent { event ->
+                                            val isPlainEnter = event.type == KeyEventType.KeyDown &&
+                                                (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                                                !event.isShiftPressed &&
+                                                !event.isAltPressed &&
+                                                !event.isCtrlPressed
+                                            if (isPlainEnter && !sending && value.text.isNotBlank()) {
+                                                sendCurrentText()
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        },
+                                    decorationBox = { inner ->
+                                        Box {
+                                            if (value.text.isEmpty()) {
+                                                Text(
+                                                    "Message",
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            inner()
+                                        }
+                                    },
+                                )
+                                if (quickEnabled) {
+                                    IconButton(
+                                        onClick = { showQuickList = true },
+                                        modifier = if (compactComposer) Modifier.size(40.dp) else Modifier,
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Bolt,
+                                            contentDescription = "Quick replies",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = if (compactComposer) Modifier.size(20.dp) else Modifier,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (showSendButton) {
+                    val isVoiceSend = isRecording && recordingLocked
+                    if (!isRecording) {
+                        ScheduleSendButton(threadKey, value.text) {
+                            value = TextFieldValue("")
+                            mentioned.clear()
+                            onDraftChange("")
+                        }
+                    }
+                    FilledIconButton(
+                        onClick = {
+                            if (isVoiceSend) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                recordingLocked = false
+                                val file = voiceRecorder.stop()
+                                if (file != null) currentOnSendVoice(file)
+                            } else {
+                                sendCurrentText()
+                            }
+                        },
+                        enabled = isVoiceSend || (!sending && value.text.isNotBlank()),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (ultra) Color(0xFFFF9EA8) else colors.outgoing,
+                            contentColor = if (ultra) Color(0xFF1F1114) else colors.onOutgoing,
+                            disabledContainerColor = if (ultra) Color(0xFFFF9EA8).copy(alpha = 0.72f) else colors.outgoing.copy(alpha = 0.38f),
+                            disabledContentColor = if (ultra) Color(0xFF1F1114).copy(alpha = 0.72f) else colors.onOutgoing.copy(alpha = 0.38f),
+                        ),
+                        modifier = Modifier.padding(start = btnGap).size(buttonSize),
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = if (isVoiceSend) "Send voice message" else "Send",
+                            modifier = Modifier.size(actionIconSize),
+                        )
+                    }
+                } else {
+                    // Keep mounted through the entire press-hold-drag-release gesture so pointerInput is never cancelled.
+                    val micScale by animateFloatAsState(
+                        targetValue = if (isRecording) 1.18f else 1f,
+                        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                        label = "micHoldScale",
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = if (isRecording) MaterialTheme.colorScheme.error else if (ultra) Color(0xFFFF9EA8) else colors.outgoing,
+                        contentColor = if (isRecording) MaterialTheme.colorScheme.onError else if (ultra) Color(0xFF1F1114) else colors.onOutgoing,
+                        shadowElevation = if (isRecording) 6.dp else 0.dp,
+                        modifier = Modifier
+                            .padding(start = btnGap)
+                            .size(buttonSize)
+                            .systemGestureExclusion()
+                            .graphicsLayer {
+                                scaleX = micScale
+                                scaleY = micScale
+                                if (isRecording) {
+                                    translationX = slideOffsetX.coerceIn(-cancelThresholdPx * 0.45f, 0f)
+                                    translationY = slideOffsetY.coerceIn(-lockThresholdPx * 0.35f, 0f)
+                                }
+                            }
+                            .pointerInput(voiceRecorder) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    val hasAudio = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO,
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (!hasAudio) {
+                                        currentRequestAudioPerm()
+                                        do {
+                                            val ev = awaitPointerEvent()
+                                        } while (ev.changes.any { it.pressed })
+                                        return@awaitEachGesture
+                                    }
+
+                                    VoicePlayback.stop()
+                                    val started = voiceRecorder.start(recorderScope)
+                                    if (!started) {
+                                        Toast.makeText(context, "Couldn't start recording", Toast.LENGTH_SHORT).show()
+                                        return@awaitEachGesture
+                                    }
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    recordingLocked = false
+                                    slideOffsetX = 0f
+                                    slideOffsetY = 0f
+
+                                    var totalDx = 0f
+                                    var totalDy = 0f
+                                    var canceledBySlide = false
+                                    var lockedBySlide = false
+
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            change.consume()
+                                            break
+                                        }
+                                        val delta = change.position - change.previousPosition
+                                        totalDx += delta.x
+                                        totalDy += delta.y
+                                        slideOffsetX = totalDx.coerceAtMost(0f)
+                                        slideOffsetY = totalDy.coerceAtMost(0f)
+                                        change.consume()
+
+                                        if (totalDx <= -cancelThresholdPx) {
+                                            canceledBySlide = true
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            voiceRecorder.cancel()
+                                            break
+                                        }
+                                        if (totalDy <= -lockThresholdPx) {
+                                            lockedBySlide = true
+                                            recordingLocked = true
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            break
+                                        }
+                                    }
+
+                                    slideOffsetX = 0f
+                                    slideOffsetY = 0f
+
+                                    if (!canceledBySlide && !lockedBySlide) {
+                                        val file = voiceRecorder.stop()
+                                        if (file != null) {
+                                            currentOnSendVoice(file)
+                                        } else {
+                                            Toast.makeText(context, "Hold to record a voice message", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            },
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Outlined.Mic,
+                                contentDescription = "Hold to record voice message",
+                                modifier = Modifier.size(actionIconSize),
+                            )
+                        }
+                    }
+                }
+            }
+            if (showEmoji && !isRecording) {
+                EmojiStickerDrawer(
+                    stickers = stickers,
+                    onEmoji = { emoji ->
+                        replaceSelection(emoji)
+                        onStartTyping()
+                    },
+                    onBackspace = { backspace() },
+                    onSearchStickers = onSearchStickers,
+                    onSendSticker = { sticker ->
+                        onSendSticker(sticker)
+                    },
+                    onSendFile = { onSendFiles(listOf(it)) },
+                )
+            }
         }
     }
 
@@ -3691,6 +3847,8 @@ private fun VoiceRecordingBar(
     locked: Boolean,
     slideCancelProgress: Float,
     slideOffsetX: Float,
+    compact: Boolean = false,
+    hideCancelLabel: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val pulseTransition = rememberInfiniteTransition(label = "voiceRecPulse")
@@ -3706,12 +3864,12 @@ private fun VoiceRecordingBar(
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = modifier.height(48.dp),
+        modifier = modifier.height(if (compact) 40.dp else 48.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = if (compact) 10.dp else 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -3733,7 +3891,7 @@ private fun VoiceRecordingBar(
                     .weight(1f)
                     .height(24.dp),
             ) {
-                val maxBars = 28
+                val maxBars = if (compact) 16 else 28
                 val step = size.width / maxBars
                 val barWidth = (step * 0.56f).coerceIn(2.dp.toPx(), 3.5.dp.toPx())
                 val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
@@ -3756,9 +3914,9 @@ private fun VoiceRecordingBar(
                     )
                 }
             }
-            if (!locked) {
+            if (!locked && !hideCancelLabel) {
                 Text(
-                    text = "← Slide to cancel",
+                    text = if (compact) "← Cancel" else "← Slide to cancel",
                     style = MaterialTheme.typography.labelMedium,
                     color = if (slideCancelProgress > 0.65f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -3781,7 +3939,7 @@ private class AttachAction(
     val onClick: () -> Unit,
 )
 
-/** Attachment sheet: a left-aligned 4-column grid of tonal, rounded action tiles. */
+/** Attachment sheet: a left-aligned adaptive-column grid of tonal, rounded action tiles. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AttachmentSheet(
@@ -3794,6 +3952,7 @@ private fun AttachmentSheet(
     onCreatePoll: (() -> Unit)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
+    val layout = LocalFoldableLayout.current
     // One tonal family for every tile so none of them reads as disabled.
     val tile = cs.secondaryContainer
     val onTile = cs.onSecondaryContainer
@@ -3811,36 +3970,41 @@ private fun AttachmentSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Text(
-                "Attach",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
-            )
-            actions.chunked(4).forEach { rowActions ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    rowActions.forEach { action ->
-                        AttachmentTile(
-                            label = action.label,
-                            icon = action.icon,
-                            container = action.container,
-                            content = action.content,
-                            onClick = action.onClick,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    repeat(4 - rowActions.size) {
-                        Spacer(Modifier.weight(1f))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columns = adaptiveAttachmentColumns(maxWidth.value.roundToInt())
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "Attach",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
+                )
+                actions.chunked(columns).forEach { rowActions ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rowActions.forEach { action ->
+                            AttachmentTile(
+                                label = action.label,
+                                icon = action.icon,
+                                container = action.container,
+                                content = action.content,
+                                onClick = action.onClick,
+                                compact = layout.isCoverScreen,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        repeat(columns - rowActions.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
             }
@@ -3901,6 +4065,7 @@ private fun ShareContactSheet(
     onPick: (Person) -> Unit,
 ) {
     LaunchedEffect(Unit) { onLoad() }
+    val layout = LocalFoldableLayout.current
     var query by rememberSaveable { mutableStateOf("") }
     val filtered = remember(friends, query) { filterPeople(friends, query) }
 
@@ -3912,7 +4077,10 @@ private fun ShareContactSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .heightIn(min = 240.dp, max = 520.dp)
+                .heightIn(
+                    min = if (layout.isCompactHeight) 140.dp else 240.dp,
+                    max = adaptiveSheetMaxHeightDp(layout.heightDp),
+                )
                 .padding(bottom = 16.dp),
         ) {
             Text(
@@ -3975,25 +4143,26 @@ private fun AttachmentTile(
     content: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(if (compact) 14.dp else 20.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 8.dp),
+            .padding(horizontal = 4.dp, vertical = if (compact) 4.dp else 8.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(if (compact) 14.dp else 20.dp),
             color = container,
             contentColor = content,
-            modifier = Modifier.size(60.dp),
+            modifier = Modifier.size(if (compact) 48.dp else 60.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = label, modifier = Modifier.size(28.dp))
+                Icon(icon, contentDescription = label, modifier = Modifier.size(if (compact) 22.dp else 28.dp))
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(if (compact) 4.dp else 8.dp))
         Text(
             label,
             style = MaterialTheme.typography.labelMedium.copy(

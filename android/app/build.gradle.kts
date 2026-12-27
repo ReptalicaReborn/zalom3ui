@@ -252,6 +252,9 @@ dependencies {
     // so ART compiles the startup path ahead of time: sideloaded APKs get no Play Store cloud profile.
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
+    // Foldables: FoldingFeature (book / tabletop postures) and live window bounds across cover & inner screens.
+    implementation("androidx.window:window:1.5.0")
+
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

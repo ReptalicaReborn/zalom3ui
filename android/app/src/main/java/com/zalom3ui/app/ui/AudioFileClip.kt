@@ -88,8 +88,9 @@ internal fun AudioFileClip(a: Attachment, onOutgoing: Boolean) {
         a.size?.let(::formatSize),
     ).joinToString(" · ")
 
+    val narrow = LocalFoldableLayout.current.isNarrowWidth
     Row(
-        modifier = Modifier.widthIn(min = 216.dp, max = 280.dp),
+        modifier = Modifier.widthIn(min = if (narrow) 168.dp else 216.dp, max = 280.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(

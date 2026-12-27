@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.outlined.AddReaction
@@ -43,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -51,14 +53,14 @@ import androidx.compose.ui.unit.sp
  * [CustomReactionSheet]; [onPicked] gets the chosen emoji or text, already cleaned up and remembered as recent.
  */
 @Composable
-fun CustomReactionButton(onPicked: (String) -> Unit) {
+fun CustomReactionButton(onPicked: (String) -> Unit, size: Dp = 44.dp) {
     MessageExtras.init(LocalContext.current)
     val enabled by MessageExtras.customReactions.collectAsState()
     if (!enabled) return
     var picking by remember { mutableStateOf(false) }
     Box(
         Modifier
-            .size(44.dp)
+            .size(size)
             .clip(CircleShape)
             .clickable { picking = true },
         contentAlignment = Alignment.Center,
@@ -80,13 +82,20 @@ fun CustomReactionButton(onPicked: (String) -> Unit) {
 @Composable
 private fun CustomReactionSheet(onPicked: (String) -> Unit, onDismiss: () -> Unit) {
     val recent by MessageExtras.recentCustomReactions.collectAsState()
+    val layout = LocalFoldableLayout.current
     var text by remember { mutableStateOf("") }
     val typed = cleanCustomReaction(text)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 8.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = 8.dp),
+        ) {
             Text(
                 "Custom reaction",
                 style = MaterialTheme.typography.titleMedium,
@@ -145,7 +154,7 @@ private fun CustomReactionSheet(onPicked: (String) -> Unit, onDismiss: () -> Uni
                 onEmoji = onPicked,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(300.dp)
+                    .height(adaptiveDrawerHeightDp(layout.heightDp, layout.posture).coerceAtMost(300.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLow),
             )
         }

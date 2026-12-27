@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -161,9 +162,10 @@ fun PollCard(ref: PollRef, onOutgoing: Boolean) {
     } else {
         val tint = if (onOutgoing) Color.White.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
         val bar = if (onOutgoing) Color.White.copy(alpha = 0.3f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+        val narrow = LocalFoldableLayout.current.isNarrowWidth
         Column(
             Modifier
-                .widthIn(min = 220.dp, max = 280.dp)
+                .widthIn(min = if (narrow) 168.dp else 220.dp, max = 280.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(tint)
                 .clickable(enabled = polls != null) { open = true }
@@ -269,7 +271,13 @@ fun PollSheet(pollId: Long, onDismiss: () -> Unit) {
     }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
+        Column(
+            Modifier
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+        ) {
             if (detail == null) {
                 Box(Modifier.fillMaxWidth().heightIn(min = 120.dp), contentAlignment = Alignment.Center) {
                     if (error == null) CircularProgressIndicator()

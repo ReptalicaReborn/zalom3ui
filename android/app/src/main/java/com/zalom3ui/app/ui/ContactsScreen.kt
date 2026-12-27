@@ -18,7 +18,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
@@ -61,9 +60,10 @@ fun ContactsScreen(
     }
 
     Scaffold(
+        contentWindowInsets = safeSystemBarInsets(),
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            MediumFlexibleTopAppBar(
+            AdaptiveTopAppBar(
                 title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back") }
@@ -72,7 +72,8 @@ fun ContactsScreen(
             )
         },
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
+        ReadableWidthContainer(maxWidth = 640.dp) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = padding) {
             items(actions, key = { "action-${it.label}" }, contentType = { "action" }) { action ->
                 Row(
                     Modifier.fillMaxWidth().clickable(onClick = action.onClick).padding(horizontal = 16.dp, vertical = 12.dp),
@@ -112,6 +113,7 @@ fun ContactsScreen(
                 item(key = "h-groups", contentType = "header") { SectionHeader("Groups") }
                 items(groups, key = { it.key }, contentType = { "contact" }) { ContactRow(it, onClick = { onPick(it) }) }
             }
+        }
         }
     }
 }
