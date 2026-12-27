@@ -15,6 +15,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,16 +24,19 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Chat
@@ -399,229 +403,283 @@ fun ThreadListScreen(
         }
     }
 
-    Scaffold(
-        modifier = Modifier
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when {
-                    event.isCtrlPressed && event.key == Key.K -> {
-                        searching = true
-                        true
+    val layout = LocalFoldableLayout.current
+    val cover = layout.isCoverScreen
+
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val paneWidthDp = maxWidth.value.roundToInt()
+        val compactPane = paneWidthDp < 320 || cover
+        val rowDensity = when {
+            cover -> RowDensityMode.COVER
+            paneWidthDp < 300 -> RowDensityMode.COMPACT
+            else -> RowDensityMode.NORMAL
+        }
+        Scaffold(
+            contentWindowInsets = safeSystemBarInsets(),
+            modifier = Modifier
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when {
+                        event.isCtrlPressed && event.key == Key.K -> {
+                            searching = true
+                            true
+                        }
+                        searching && event.key == Key.Escape -> {
+                            closeSearch()
+                            true
+                        }
+                        else -> false
                     }
-                    searching && event.key == Key.Escape -> {
-                        closeSearch()
-                        true
-                    }
-                    else -> false
                 }
-            }
-            .then(if (searching) Modifier else Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)),
-        topBar = {
-            if (searching) {
-                SearchTopBar(query = query, onQuery = { query = it }, onClose = closeSearch)
-            } else {
-                MediumFlexibleTopAppBar(
-                    navigationIcon = {
-                        IconButton(onClick = actions.onSettings) {
-                            Avatar(
-                                name = status?.ownName.orEmpty(),
-                                url = status?.ownAvatar.orEmpty(),
-                                key = status?.ownId ?: "me",
-                                isGroup = false,
-                                size = 32.dp,
-                            )
-                        }
-                    },
-                    title = {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    actions = {
-                        IconButton(onClick = actions.onContacts) {
-                            BadgedBox(badge = { if (pendingRequests > 0) Badge { Text(pendingRequests.toString()) } }) {
-                                Icon(Icons.Outlined.People, contentDescription = "Contacts")
+                .then(if (searching) Modifier else Modifier.nestedScroll(scrollBehavior.nestedScrollConnection)),
+            topBar = {
+                if (searching) {
+                    SearchTopBar(query = query, onQuery = { query = it }, onClose = closeSearch)
+                } else {
+                    AdaptiveTopAppBar(
+                        navigationIcon = {
+                            IconButton(onClick = actions.onSettings) {
+                                Avatar(
+                                    name = status?.ownName.orEmpty(),
+                                    url = status?.ownAvatar.orEmpty(),
+                                    key = status?.ownId ?: "me",
+                                    isGroup = false,
+                                    size = if (cover) 28.dp else 32.dp,
+                                )
                             }
-                        }
-                        IconButton(onClick = { searching = true }) {
-                            Icon(Icons.Outlined.Search, contentDescription = "Search")
-                        }
-                        OverflowMenu(
-                            hasUnread = unreadChatCount > 0,
-                            onMarkAllRead = actions.onMarkAllRead,
-                            onJoinGroupLink = { showJoinGroupDialog = true },
-                            onSettings = actions.onSettings,
-                            onSavedMessages = actions.onSavedMessages,
-                        )
-                    },
-                    scrollBehavior = scrollBehavior,
-                )
-            }
-        },
-        floatingActionButton = {
-            if (!searching) {
-                val ultra = LocalUltraExpressive.current
-                FloatingActionButton(
-                    onClick = actions.onNewChat,
-                    shape = if (ultra) MaterialShapes.SoftBurst.toShape() else RoundedCornerShape(20.dp),
-                    containerColor = if (ultra) Color(0xFFFF9EA8) else MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = if (ultra) Color(0xFF1F1114) else MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(if (ultra) 116.dp else 56.dp),
-                ) {
-                    Icon(
-                        Icons.Outlined.Edit,
-                        contentDescription = "New chat",
-                        modifier = Modifier.size(if (ultra) 54.dp else 24.dp),
+                        },
+                        title = {
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        actions = {
+                            if (!compactPane) {
+                                IconButton(onClick = actions.onContacts) {
+                                    BadgedBox(badge = { if (pendingRequests > 0) Badge { Text(pendingRequests.toString()) } }) {
+                                        Icon(Icons.Outlined.People, contentDescription = "Contacts")
+                                    }
+                                }
+                            }
+                            IconButton(onClick = { searching = true }) {
+                                Icon(Icons.Outlined.Search, contentDescription = "Search")
+                            }
+                            OverflowMenu(
+                                hasUnread = unreadChatCount > 0,
+                                onMarkAllRead = actions.onMarkAllRead,
+                                onJoinGroupLink = { showJoinGroupDialog = true },
+                                onSettings = actions.onSettings,
+                                onSavedMessages = actions.onSavedMessages,
+                                showContacts = compactPane,
+                                pendingRequests = pendingRequests,
+                                onContacts = actions.onContacts,
+                            )
+                        },
+                        scrollBehavior = scrollBehavior,
                     )
                 }
+            },
+            floatingActionButton = {
+                if (!searching) {
+                    val ultra = LocalUltraExpressive.current
+                    val fabSize = when {
+                        cover && ultra -> 56.dp
+                        cover -> 44.dp
+                        ultra -> 116.dp
+                        else -> 56.dp
+                    }
+                    val iconSize = when {
+                        cover && ultra -> 26.dp
+                        cover -> 20.dp
+                        ultra -> 54.dp
+                        else -> 24.dp
+                    }
+                    FloatingActionButton(
+                        onClick = actions.onNewChat,
+                        shape = if (ultra) MaterialShapes.SoftBurst.toShape() else RoundedCornerShape(if (cover) 14.dp else 20.dp),
+                        containerColor = if (ultra) Color(0xFFFF9EA8) else MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = if (ultra) Color(0xFF1F1114) else MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(fabSize),
+                    ) {
+                        Icon(
+                            Icons.Outlined.Edit,
+                            contentDescription = "New chat",
+                            modifier = Modifier.size(iconSize),
+                        )
+                    }
+                }
+            },
+        ) { padding ->
+            val ultra = LocalUltraExpressive.current
+            val extraBottom = when {
+                cover -> 68.dp
+                ultra -> 180.dp
+                else -> 120.dp
             }
-        },
-    ) { padding ->
-        val ultra = LocalUltraExpressive.current
-        val listContentPadding = remember(padding, ultra) {
-            ExtraBottomPaddingValues(padding, extraBottom = if (ultra) 180.dp else 120.dp)
-        }
-        Box(Modifier.fillMaxSize()) {
-            LazyColumn(
-                contentPadding = listContentPadding,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-            if (searching && query.isNotBlank()) {
-                val chatHits = matches.filter { it.lastMessage != null || !drafts[it.ref.key].isNullOrBlank() }
-                val contactHits = matches.filter { it.lastMessage == null && drafts[it.ref.key].isNullOrBlank() && it.kind == "user" }.sortedBy { foldForSearch(it.name) }
-                val groupHits = matches.filter { it.lastMessage == null && drafts[it.ref.key].isNullOrBlank() && it.kind == "group" }.sortedBy { foldForSearch(it.name) }
-                val messageHits = messageSearchResults
-                if (matches.isEmpty() && !messageSearchBusy && messageHits.isEmpty()) {
-                    item(key = "no-results", contentType = "no-results") {
-                        Text(
-                            "No results for “${query.trim()}”",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(24.dp),
-                        )
-                    }
-                }
-                if (chatHits.isNotEmpty()) {
-                    item(key = "h-chat-hits", contentType = "header") { SectionHeader("Chats") }
-                    items(chatHits, key = { it.key }, contentType = { "thread" }) { thread ->
-                        ConversationRow(
-                            thread = thread,
-                            selected = thread.key == selectedKey,
-                            typing = typing[thread.key],
-                            draft = drafts[thread.ref.key],
-                            swipeEnabled = false,
-                            onClick = { actions.onOpen(thread) },
-                            onLongClick = {},
-                            onAction = {},
-                        )
-                    }
-                }
-                if (contactHits.isNotEmpty()) {
-                    item(key = "h-contact-hits", contentType = "header") { SectionHeader("Contacts") }
-                    items(contactHits.take(MAX_RESULTS), key = { it.key }, contentType = { "contact" }) { ContactRow(it, onClick = { actions.onOpen(it) }) }
-                }
-                if (groupHits.isNotEmpty()) {
-                    item(key = "h-group-hits", contentType = "header") { SectionHeader("Groups") }
-                    items(groupHits.take(MAX_RESULTS), key = { it.key }, contentType = { "contact" }) { ContactRow(it, onClick = { actions.onOpen(it) }) }
-                }
-                if (messageSearchBusy || messageHits.isNotEmpty()) {
-                    item(key = "h-message-hits", contentType = "message-hits-header") {
-                        MessagesSectionHeader(busy = messageSearchBusy)
-                    }
-                    items(
-                        items = messageHits,
-                        key = { hit -> "msg:${hit.ref.key}:${hit.message.id}:${hit.message.ts}" },
-                        contentType = { "message-hit" },
-                    ) { hit ->
-                        MessageSearchHitRow(
-                            hit = hit,
-                            query = query.trim(),
-                            onClick = {
-                                closeSearch()
-                                actions.onOpenSearchHit(hit)
-                            },
-                        )
-                    }
-                }
-            } else {
-                if (connectionNote != ConnectionNote.None) {
-                    item(key = "connecting", contentType = "connecting") { ConnectionNoteRow(connectionNote) }
-                }
-                if (status?.state == "disconnected" || connectionError != null) {
-                    item(key = "banner", contentType = "banner") {
-                        StatusBanner(
-                            text = connectionBannerText(status?.error, connectionError),
-                            action = if (status?.state == "disconnected") "Reconnect" else null,
-                            onAction = actions.onReconnect,
-                        )
-                    }
-                }
-                if (!searching && chats.isNotEmpty()) {
-                    item(key = "filter-bar", contentType = "filter-bar") {
-                        ChatFilterBar(
-                            selected = filter,
-                            unreadCount = unreadChatCount,
-                            onSelect = { filter = it },
-                        )
-                    }
-                }
-                if (!searching && labelsUi.labels.isNotEmpty()) {
-                    item(key = "label-chips", contentType = "label-chips") {
-                        LabelChipsRow(labelsUi.labels, labelFilter) { labelFilter = it }
-                    }
-                }
-                if (!searching && requestCount > 0) {
-                    item(key = "requests-row", contentType = "official-row") {
-                        OfficialAccountsRow(
-                            text = "Message requests ($requestCount)",
-                            hint = if (inRequests) "Back to all chats" else "People who are not your friends",
-                            onClick = { showRequests = !inRequests },
-                        )
-                    }
-                }
-                if (!searching && officialCount > 0 && activeFilter == ChatFilter.OFFICIAL) {
-                    item(key = "official-back", contentType = "official-row") {
-                        OfficialAccountsRow(
-                            text = "Hidden chats ($officialCount)",
-                            hint = "Back to all chats",
-                            onClick = { filter = ChatFilter.ALL },
-                        )
-                    }
-                }
-                if (chats.isEmpty()) {
-                    item(key = "empty", contentType = "empty") { EmptyChats() }
-                } else if (visibleChats.isEmpty()) {
-                    item(key = "empty-filtered", contentType = "empty") {
-                        val inLabel = labelFilter != null && activeFilter == ChatFilter.ALL
-                        val (title, subtitle) = if (inLabel) "No chats with this label" to "Long-press a chat and choose Labels to add it." else when (activeFilter) {
-                            ChatFilter.OFFICIAL -> "No hidden chats" to "Chats you hide appear here."
-                            ChatFilter.UNREAD -> "All caught up" to "No unread conversations right now."
-                            ChatFilter.GROUPS -> "No group chats" to "Group conversations you join or create appear here."
-                            ChatFilter.ALL -> "No chats yet" to "New messages appear here. Tap the pencil to write to a friend or group."
+            val listContentPadding = remember(padding, extraBottom) {
+                ExtraBottomPaddingValues(padding, extraBottom = extraBottom)
+            }
+            Box(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    contentPadding = listContentPadding,
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                if (searching && query.isNotBlank()) {
+                    val chatHits = matches.filter { it.lastMessage != null || !drafts[it.ref.key].isNullOrBlank() }
+                    val contactHits = matches.filter { it.lastMessage == null && drafts[it.ref.key].isNullOrBlank() && it.kind == "user" }.sortedBy { foldForSearch(it.name) }
+                    val groupHits = matches.filter { it.lastMessage == null && drafts[it.ref.key].isNullOrBlank() && it.kind == "group" }.sortedBy { foldForSearch(it.name) }
+                    val messageHits = messageSearchResults
+                    if (matches.isEmpty() && !messageSearchBusy && messageHits.isEmpty()) {
+                        item(key = "no-results", contentType = "no-results") {
+                            Text(
+                                "No results for “${query.trim()}”",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(24.dp),
+                            )
                         }
-                        EmptyChats(
-                            title = title,
-                            subtitle = subtitle,
-                            actionLabel = if (activeFilter != ChatFilter.ALL || inLabel) "View all chats" else null,
-                            onAction = if (activeFilter != ChatFilter.ALL || inLabel) ({ filter = ChatFilter.ALL; labelFilter = null }) else null,
-                        )
                     }
-                    if (officialCount > 0 && activeFilter == ChatFilter.ALL) {
-                        item(key = "official-row", contentType = "official-row") {
-                            OfficialAccountsRow(
-                                text = "Hidden chats ($officialCount)",
-                                hint = "Official accounts and chats you hid",
-                                onClick = { filter = ChatFilter.OFFICIAL },
+                    if (chatHits.isNotEmpty()) {
+                        item(key = "h-chat-hits", contentType = "header") { SectionHeader("Chats") }
+                        items(chatHits, key = { it.key }, contentType = { "thread" }) { thread ->
+                            ConversationRow(
+                                thread = thread,
+                                selected = thread.key == selectedKey,
+                                typing = typing[thread.key],
+                                draft = drafts[thread.ref.key],
+                                swipeEnabled = false,
+                                densityMode = rowDensity,
+                                onClick = { actions.onOpen(thread) },
+                                onLongClick = {},
+                                onAction = {},
+                            )
+                        }
+                    }
+                    if (contactHits.isNotEmpty()) {
+                        item(key = "h-contact-hits", contentType = "header") { SectionHeader("Contacts") }
+                        items(contactHits.take(MAX_RESULTS), key = { it.key }, contentType = { "contact" }) { ContactRow(it, onClick = { actions.onOpen(it) }) }
+                    }
+                    if (groupHits.isNotEmpty()) {
+                        item(key = "h-group-hits", contentType = "header") { SectionHeader("Groups") }
+                        items(groupHits.take(MAX_RESULTS), key = { it.key }, contentType = { "contact" }) { ContactRow(it, onClick = { actions.onOpen(it) }) }
+                    }
+                    if (messageSearchBusy || messageHits.isNotEmpty()) {
+                        item(key = "h-message-hits", contentType = "message-hits-header") {
+                            MessagesSectionHeader(busy = messageSearchBusy)
+                        }
+                        items(
+                            items = messageHits,
+                            key = { hit -> "msg:${hit.ref.key}:${hit.message.id}:${hit.message.ts}" },
+                            contentType = { "message-hit" },
+                        ) { hit ->
+                            MessageSearchHitRow(
+                                hit = hit,
+                                query = query.trim(),
+                                onClick = {
+                                    closeSearch()
+                                    actions.onOpenSearchHit(hit)
+                                },
                             )
                         }
                     }
                 } else {
-                    if (pinnedChats.isNotEmpty()) {
-                        item(key = "h-pinned", contentType = "header") { SectionHeader("Pinned") }
-                        items(pinnedChats, key = { it.key }, contentType = { "thread" }) { thread ->
+                    if (connectionNote != ConnectionNote.None) {
+                        item(key = "connecting", contentType = "connecting") { ConnectionNoteRow(connectionNote) }
+                    }
+                    if (status?.state == "disconnected" || connectionError != null) {
+                        item(key = "banner", contentType = "banner") {
+                            StatusBanner(
+                                text = connectionBannerText(status?.error, connectionError),
+                                action = if (status?.state == "disconnected") "Reconnect" else null,
+                                onAction = actions.onReconnect,
+                            )
+                        }
+                    }
+                    if (!searching && chats.isNotEmpty()) {
+                        item(key = "filter-bar", contentType = "filter-bar") {
+                            ChatFilterBar(
+                                selected = filter,
+                                unreadCount = unreadChatCount,
+                                onSelect = { filter = it },
+                                compact = compactPane,
+                                cover = cover,
+                            )
+                        }
+                    }
+                    if (!searching && labelsUi.labels.isNotEmpty()) {
+                        item(key = "label-chips", contentType = "label-chips") {
+                            LabelChipsRow(labelsUi.labels, labelFilter) { labelFilter = it }
+                        }
+                    }
+                    if (!searching && requestCount > 0) {
+                        item(key = "requests-row", contentType = "official-row") {
+                            OfficialAccountsRow(
+                                text = "Message requests ($requestCount)",
+                                hint = if (inRequests) "Back to all chats" else "People who are not your friends",
+                                onClick = { showRequests = !inRequests },
+                            )
+                        }
+                    }
+                    if (!searching && officialCount > 0 && activeFilter == ChatFilter.OFFICIAL) {
+                        item(key = "official-back", contentType = "official-row") {
+                            OfficialAccountsRow(
+                                text = "Hidden chats ($officialCount)",
+                                hint = "Back to all chats",
+                                onClick = { filter = ChatFilter.ALL },
+                            )
+                        }
+                    }
+                    if (chats.isEmpty()) {
+                        item(key = "empty", contentType = "empty") { EmptyChats(cover = cover) }
+                    } else if (visibleChats.isEmpty()) {
+                        item(key = "empty-filtered", contentType = "empty") {
+                            val inLabel = labelFilter != null && activeFilter == ChatFilter.ALL
+                            val (title, subtitle) = if (inLabel) "No chats with this label" to "Long-press a chat and choose Labels to add it." else when (activeFilter) {
+                                ChatFilter.OFFICIAL -> "No hidden chats" to "Chats you hide appear here."
+                                ChatFilter.UNREAD -> "All caught up" to "No unread conversations right now."
+                                ChatFilter.GROUPS -> "No group chats" to "Group conversations you join or create appear here."
+                                ChatFilter.ALL -> "No chats yet" to "New messages appear here. Tap the pencil to write to a friend or group."
+                            }
+                            EmptyChats(
+                                title = title,
+                                subtitle = subtitle,
+                                actionLabel = if (activeFilter != ChatFilter.ALL || inLabel) "View all chats" else null,
+                                onAction = if (activeFilter != ChatFilter.ALL || inLabel) ({ filter = ChatFilter.ALL; labelFilter = null }) else null,
+                                cover = cover,
+                            )
+                        }
+                        if (officialCount > 0 && activeFilter == ChatFilter.ALL) {
+                            item(key = "official-row", contentType = "official-row") {
+                                OfficialAccountsRow(
+                                    text = "Hidden chats ($officialCount)",
+                                    hint = "Official accounts and chats you hid",
+                                    onClick = { filter = ChatFilter.OFFICIAL },
+                                )
+                            }
+                        }
+                    } else {
+                        if (pinnedChats.isNotEmpty()) {
+                            item(key = "h-pinned", contentType = "header") { SectionHeader("Pinned") }
+                            items(pinnedChats, key = { it.key }, contentType = { "thread" }) { thread ->
+                                ConversationRow(
+                                    thread = thread,
+                                    selected = thread.key == selectedKey,
+                                    typing = typing[thread.key],
+                                    draft = drafts[thread.ref.key],
+                                    vip = thread.key in vipKeys,
+                                    swipeEnabled = true,
+                                    densityMode = rowDensity,
+                                    onClick = { actions.onOpen(thread) },
+                                    onLongClick = { sheetFor = thread },
+                                    onAction = { onRowAction(thread, it) },
+                                )
+                            }
+                            if (otherChats.isNotEmpty()) item(key = "h-chats", contentType = "header") { SectionHeader("Chats") }
+                        }
+                        items(otherChats, key = { it.key }, contentType = { "thread" }) { thread ->
                             ConversationRow(
                                 thread = thread,
                                 selected = thread.key == selectedKey,
@@ -629,46 +687,34 @@ fun ThreadListScreen(
                                 draft = drafts[thread.ref.key],
                                 vip = thread.key in vipKeys,
                                 swipeEnabled = true,
+                                densityMode = rowDensity,
                                 onClick = { actions.onOpen(thread) },
                                 onLongClick = { sheetFor = thread },
                                 onAction = { onRowAction(thread, it) },
                             )
                         }
-                        if (otherChats.isNotEmpty()) item(key = "h-chats", contentType = "header") { SectionHeader("Chats") }
-                    }
-                    items(otherChats, key = { it.key }, contentType = { "thread" }) { thread ->
-                        ConversationRow(
-                            thread = thread,
-                            selected = thread.key == selectedKey,
-                            typing = typing[thread.key],
-                            draft = drafts[thread.ref.key],
-                            vip = thread.key in vipKeys,
-                            swipeEnabled = true,
-                            onClick = { actions.onOpen(thread) },
-                            onLongClick = { sheetFor = thread },
-                            onAction = { onRowAction(thread, it) },
-                        )
-                    }
-                    if (officialCount > 0 && activeFilter == ChatFilter.ALL) {
-                        item(key = "official-row", contentType = "official-row") {
-                            OfficialAccountsRow(
-                                text = "Hidden chats ($officialCount)",
-                                hint = "Official accounts and chats you hid",
-                                onClick = { filter = ChatFilter.OFFICIAL },
-                            )
+                        if (officialCount > 0 && activeFilter == ChatFilter.ALL) {
+                            item(key = "official-row", contentType = "official-row") {
+                                OfficialAccountsRow(
+                                    text = "Hidden chats ($officialCount)",
+                                    hint = "Official accounts and chats you hid",
+                                    onClick = { filter = ChatFilter.OFFICIAL },
+                                )
+                            }
                         }
                     }
                 }
-            }
-            }
-            if (ultra && !searching) {
-                FourXBadge(
-                    size = 86.dp,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(padding)
-                        .padding(top = 4.dp, end = 12.dp),
-                )
+                }
+                if (ultra && !searching) {
+                    FourXBadge(
+                        size = if (cover) 56.dp else 86.dp,
+                        compact = cover,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(padding)
+                            .padding(top = 4.dp, end = 12.dp),
+                    )
+                }
             }
         }
     }
@@ -772,6 +818,8 @@ private fun OfficialAccountsRow(text: String, hint: String, onClick: () -> Unit)
     }
 }
 
+private enum class RowDensityMode { COVER, COMPACT, NORMAL }
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun ChatFilterBar(
@@ -779,17 +827,24 @@ private fun ChatFilterBar(
     unreadCount: Int,
     onSelect: (ChatFilter) -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
+    cover: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
+    val unreadLabel = when {
+        unreadCount <= 0 -> "Unread"
+        compact -> "Unread $unreadCount"
+        else -> "Unread · $unreadCount"
+    }
     val filters = listOf(
         ChatFilter.ALL to "All",
-        ChatFilter.UNREAD to if (unreadCount > 0) "Unread · $unreadCount" else "Unread",
+        ChatFilter.UNREAD to unreadLabel,
         ChatFilter.GROUPS to "Groups",
     )
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = if (compact) 10.dp else 16.dp, vertical = if (cover) 4.dp else 8.dp),
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
     ) {
         filters.forEachIndexed { index, (filter, label) ->
@@ -800,6 +855,13 @@ private fun ChatFilterBar(
             }
             val isSelected = selected == filter
             val ultra = LocalUltraExpressive.current
+            val padH = if (compact) 6.dp else 12.dp
+            val padV = when {
+                cover && ultra -> 10.dp
+                ultra -> 18.dp
+                cover -> 4.dp
+                else -> 6.dp
+            }
             ToggleButton(
                 checked = isSelected,
                 onCheckedChange = { onSelect(filter) },
@@ -810,15 +872,19 @@ private fun ChatFilterBar(
                     checkedContainerColor = colors.primaryContainer,
                     checkedContentColor = colors.onPrimaryContainer,
                 ),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = if (ultra) 18.dp else 6.dp),
+                contentPadding = PaddingValues(horizontal = padH, vertical = padV),
                 modifier = Modifier
                     .weight(1f)
-                    .then(if (ultra) Modifier.height(76.dp) else Modifier)
+                    .then(if (ultra && !cover) Modifier.height(76.dp) else Modifier)
                     .semantics { role = Role.RadioButton },
             ) {
                 Text(
                     text = label,
-                    style = if (ultra) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge,
+                    style = when {
+                        ultra && !cover -> MaterialTheme.typography.titleMedium
+                        compact -> MaterialTheme.typography.labelMedium
+                        else -> MaterialTheme.typography.labelLarge
+                    },
                     fontWeight = if (isSelected || ultra) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -835,6 +901,7 @@ private fun SearchTopBar(query: String, onQuery: (String) -> Unit, onClose: () -
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val colors = MaterialTheme.colorScheme
     TopAppBar(
+        windowInsets = safeTopBarInsets(),
         navigationIcon = {
             IconButton(onClick = onClose) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
@@ -898,13 +965,29 @@ private fun OverflowMenu(
     onJoinGroupLink: () -> Unit,
     onSettings: () -> Unit,
     onSavedMessages: () -> Unit,
+    showContacts: Boolean = false,
+    pendingRequests: Int = 0,
+    onContacts: () -> Unit = {},
 ) {
     var open by remember { mutableStateOf(false) }
     MessageExtras.init(LocalContext.current)
     val savedEnabled by MessageExtras.savedEnabled.collectAsState()
     Box {
-        IconButton(onClick = { open = true }) { Icon(Icons.Outlined.MoreVert, contentDescription = "More options") }
+        IconButton(onClick = { open = true }) {
+            BadgedBox(badge = { if (showContacts && pendingRequests > 0) Badge() }) {
+                Icon(Icons.Outlined.MoreVert, contentDescription = "More options")
+            }
+        }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            if (showContacts) {
+                DropdownMenuItem(
+                    text = { Text(if (pendingRequests > 0) "Contacts ($pendingRequests)" else "Contacts") },
+                    onClick = {
+                        open = false
+                        onContacts()
+                    },
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Mark all read") },
                 enabled = hasUnread,
@@ -951,6 +1034,7 @@ private fun ConversationRow(
     /** Shows a small star: a VIP chat (always notifies). */
     vip: Boolean = false,
     swipeEnabled: Boolean = true,
+    densityMode: RowDensityMode = RowDensityMode.NORMAL,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onAction: (RowAction) -> Unit,
@@ -960,6 +1044,28 @@ private fun ConversationRow(
     val last = thread.lastMessage
     val rowBackground = if (selected) colors.surfaceContainerHighest else colors.background
     val privacy = LocalScreenPrivacy.current
+    val avatarSize = when (densityMode) {
+        RowDensityMode.COVER -> 40.dp
+        RowDensityMode.COMPACT -> 44.dp
+        RowDensityMode.NORMAL -> 52.dp
+    }
+    val rowMinHeight = when (densityMode) {
+        RowDensityMode.COVER -> 56.dp
+        RowDensityMode.COMPACT -> 64.dp
+        RowDensityMode.NORMAL -> 72.dp
+    }
+    val rowHPad = when {
+        selected -> 8.dp
+        densityMode == RowDensityMode.COVER || densityMode == RowDensityMode.COMPACT -> 12.dp
+        else -> 16.dp
+    }
+    val rowVPad = when {
+        selected -> 8.dp
+        densityMode == RowDensityMode.COVER -> 6.dp
+        densityMode == RowDensityMode.COMPACT -> 8.dp
+        else -> 10.dp
+    }
+    val avatarGap = if (densityMode == RowDensityMode.NORMAL) 14.dp else 10.dp
 
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
@@ -1121,15 +1227,15 @@ private fun ConversationRow(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .defaultMinSize(minHeight = 72.dp)
+                    .defaultMinSize(minHeight = rowMinHeight)
                     .then(if (selected) Modifier.clip(RoundedCornerShape(16.dp)) else Modifier)
                     .background(rowBackground)
                     .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-                    .padding(horizontal = if (selected) 8.dp else 16.dp, vertical = if (selected) 8.dp else 10.dp),
+                    .padding(horizontal = rowHPad, vertical = rowVPad),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Avatar(thread.name, thread.avatar, key = thread.key, isGroup = thread.kind == "group", size = 52.dp)
-                Spacer(Modifier.width(14.dp))
+                Avatar(thread.name, thread.avatar, key = thread.key, isGroup = thread.kind == "group", size = avatarSize)
+                Spacer(Modifier.width(avatarGap))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -1410,6 +1516,8 @@ private fun ThreadActionsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(bottom = 20.dp),
         ) {
             Row(
@@ -1615,8 +1723,9 @@ private fun EmptyChats(
     subtitle: String = "New messages appear here. Tap the pencil to write to a friend or group.",
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    cover: Boolean = false,
 ) {
-    Box(Modifier.fillMaxWidth().padding(top = 88.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxWidth().padding(top = if (cover) 24.dp else 88.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
                 modifier = Modifier

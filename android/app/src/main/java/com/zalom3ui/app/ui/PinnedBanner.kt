@@ -161,10 +161,11 @@ fun PinnedMessageBanner(
             AnimatedVisibility(visible = expanded) {
                 Column(Modifier.fillMaxWidth()) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    val layout = LocalFoldableLayout.current
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 240.dp)
+                            .heightIn(max = minOf(240.dp, (layout.heightDp * 0.35f).dp.coerceAtLeast(96.dp)))
                             .verticalScroll(rememberScrollState())
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),

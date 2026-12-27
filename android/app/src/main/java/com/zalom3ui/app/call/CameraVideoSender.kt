@@ -73,6 +73,7 @@ class CameraVideoSender(
     private var sensorOrientation = 90
     private var camSize = Size(CAPTURE_W, CAPTURE_H)
     private var generation = 0
+    private var disconnectRetries = 0
 
     @Volatile private var config: ByteArray? = null
 
@@ -109,6 +110,7 @@ class CameraVideoSender(
         front = frontCamera
         synchronized(cameraLock) {
             running = true
+            disconnectRetries = 0
         }
         drainThread = Thread({ drain(enc) }, "camera-encoder").apply { isDaemon = true; start() }
         val t = HandlerThread("camera-gl").apply { start() }
@@ -375,12 +377,25 @@ class CameraVideoSender(
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
-                        val active = synchronized(cameraLock) {
+                        val retryAttempt = synchronized(cameraLock) {
                             if (device === camera) device = null
-                            mine == generation && running
+                            if (mine == generation && running && shouldRetryCameraDisconnect(disconnectRetries, running)) {
+                                disconnectRetries++
+                            } else {
+                                -1
+                            }
                         }
                         runCatching { camera.close() }
-                        if (active) fail("The camera was disconnected")
+                        if (retryAttempt >= 0) {
+                            val posted = glHandler?.postDelayed({
+                                val active = synchronized(cameraLock) { mine == generation && running }
+                                if (active) openCamera()
+                            }, DISCONNECT_RETRY_DELAY_MS) ?: false
+                            if (!posted && running) fail("The camera was disconnected")
+                        } else {
+                            val active = synchronized(cameraLock) { mine == generation && running }
+                            if (active) fail("The camera was disconnected")
+                        }
                     }
 
                     override fun onError(camera: CameraDevice, error: Int) {
@@ -412,6 +427,7 @@ class CameraVideoSender(
                                 false
                             } else {
                                 session = s
+                                disconnectRetries = 0
                                 true
                             }
                         }
@@ -525,8 +541,15 @@ class CameraVideoSender(
         const val FPS = 15
         const val BITRATE = 500_000
         const val KEY_FRAME_SECONDS = 2
+        const val DISCONNECT_RETRY_DELAY_MS = 250L
 
         // MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline, spelled out because it is newer than minSdk.
         const val PROFILE_CONSTRAINED_BASELINE = 0x10000
     }
 }
+
+internal const val MAX_DISCONNECT_RETRIES = 2
+
+/** Whether a transient Camera2 disconnect (such as a foldable hinge switch) should trigger a reopen attempt. */
+internal fun shouldRetryCameraDisconnect(attempt: Int, running: Boolean): Boolean =
+    running && attempt < MAX_DISCONNECT_RETRIES

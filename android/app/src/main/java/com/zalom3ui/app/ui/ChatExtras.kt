@@ -166,13 +166,20 @@ fun StickerSheet(
     onDismiss: () -> Unit,
     onSendFile: (Uri) -> Unit = {},
 ) {
+    val layout = LocalFoldableLayout.current
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         StickerPickerContent(
             search = search,
             onSearch = onSearch,
             onPick = onPick,
             onSendFile = onSendFile,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 320.dp, max = 520.dp).padding(bottom = 16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(
+                    min = if (layout.isCompactHeight) 160.dp else 320.dp,
+                    max = adaptiveSheetMaxHeightDp(layout.heightDp),
+                )
+                .padding(bottom = 16.dp),
         )
     }
 }

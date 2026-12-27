@@ -37,7 +37,9 @@ object WidgetSync {
 
     fun widgetIds(context: Context): IntArray =
         runCatching {
-            AppWidgetManager.getInstance(context).getAppWidgetIds(ComponentName(context, ChatsWidgetProvider::class.java))
+            val manager = AppWidgetManager.getInstance(context)
+            manager.getAppWidgetIds(ComponentName(context, ChatsWidgetProvider::class.java)) +
+                manager.getAppWidgetIds(ComponentName(context, CoverChatsWidgetProvider::class.java))
         }.getOrDefault(IntArray(0))
 
     fun hasWidgets(context: Context): Boolean = widgetIds(context).isNotEmpty()

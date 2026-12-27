@@ -19,9 +19,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -72,7 +74,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -105,6 +106,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.zalom3ui.app.data.ApiClient
@@ -191,58 +193,14 @@ fun SettingsScreen(
     val showAccount = current.onDevice || loggedIn
     val showDeveloper = current.onDevice && loggedIn
     // First run (nothing to go back to): open straight on the page where the server is chosen.
+    val layout = LocalFoldableLayout.current
+    val twoPane = canGoBack && layout.isTwoPane
     var page by rememberSaveable { mutableStateOf(if (canGoBack) SettingsPage.TOP else SettingsPage.CONNECTION) }
-    BackHandler(enabled = page != SettingsPage.TOP) { page = SettingsPage.TOP }
+    BackHandler(enabled = !twoPane && page != SettingsPage.TOP) { page = SettingsPage.TOP }
+    val detailPage = if (page == SettingsPage.TOP) SettingsPage.APPEARANCE else page
 
-    Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-        topBar = {
-            MediumFlexibleTopAppBar(
-                title = { Text(page.title) },
-                navigationIcon = {
-                    if (page != SettingsPage.TOP) {
-                        IconButton(onClick = { page = SettingsPage.TOP }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    } else if (canGoBack) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    }
-                },
-                scrollBehavior = scrollBehavior,
-            )
-        },
-    ) { padding ->
-        AnimatedContent(
-            targetState = page,
-            modifier = Modifier.fillMaxSize(),
-            transitionSpec = {
-                if (reducedMotion) {
-                    EnterTransition.None togetherWith ExitTransition.None
-                } else {
-                    val forward = targetState != SettingsPage.TOP
-                    (fadeIn() + slideInHorizontally { if (forward) it / 10 else -it / 10 }) togetherWith
-                        (fadeOut() + slideOutHorizontally { if (forward) -it / 10 else it / 10 })
-                }
-            },
-            label = "settingsPage",
-        ) { target ->
-            // Keep Scaffold padding inside the unbounded scroll child rather than on AnimatedContent:
-            // collapsing MediumFlexibleTopAppBar then shifts only this Box's placement instead of
-            // changing height constraints and re-measuring every settings card on every pixel.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState()),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(padding),
-                ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        if (target != SettingsPage.TOP) Spacer(Modifier.height(8.dp))
+    @Composable
+    fun SettingsPageBody(target: SettingsPage) {
                 when (target) {
                     SettingsPage.TOP -> {
                         if (loggedIn) {
@@ -254,17 +212,30 @@ fun SettingsScreen(
                                     .padding(horizontal = 16.dp, vertical = 8.dp),
                             ) {
                                 Row(
-                                    Modifier.fillMaxWidth().padding(16.dp),
+                                    Modifier.fillMaxWidth().padding(if (layout.isCoverScreen) 12.dp else 16.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Avatar(profileName.orEmpty(), profileAvatar.orEmpty(), key = profileId ?: "me", isGroup = false, size = 64.dp)
-                                    Spacer(Modifier.width(16.dp))
+                                    Avatar(
+                                        profileName.orEmpty(),
+                                        profileAvatar.orEmpty(),
+                                        key = profileId ?: "me",
+                                        isGroup = false,
+                                        size = if (layout.isCoverScreen) 44.dp else 64.dp,
+                                    )
+                                    Spacer(Modifier.width(if (layout.isCoverScreen) 12.dp else 16.dp))
                                     Column {
-                                        Text(profileName ?: "Zalo account", style = MaterialTheme.typography.titleLarge)
+                                        Text(
+                                            profileName ?: "Zalo account",
+                                            style = if (layout.isCoverScreen) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                         Text(
                                             "Logged in to Zalo",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                 }
@@ -510,7 +481,7 @@ fun SettingsScreen(
                                             modifier = Modifier.size(ToggleButtonDefaults.IconSize),
                                         )
                                         Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
-                                        Text("This phone")
+                                        Text("This phone", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     ToggleButton(
                                         checked = !onDevice,
@@ -525,7 +496,7 @@ fun SettingsScreen(
                                             modifier = Modifier.size(ToggleButtonDefaults.IconSize),
                                         )
                                         Spacer(Modifier.size(ToggleButtonDefaults.IconSpacing))
-                                        Text("Remote server")
+                                        Text("Remote server", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
                                 Text(
@@ -700,7 +671,99 @@ fun SettingsScreen(
                         )
                     }
                 }
-                Spacer(Modifier.height(28.dp))
+    }
+
+    Scaffold(
+        contentWindowInsets = safeSystemBarInsets(),
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        topBar = {
+            AdaptiveTopAppBar(
+                title = { Text(if (twoPane) detailPage.title else page.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = {
+                    if (!twoPane && page != SettingsPage.TOP) {
+                        IconButton(onClick = { page = SettingsPage.TOP }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    } else if (canGoBack) {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        }
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { padding ->
+        if (twoPane) {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+                val listWidth = adaptiveListPaneWidth(maxWidth.value.toInt(), layout.posture)
+                Row(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier
+                            .width(listWidth)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        SettingsPageBody(SettingsPage.TOP)
+                        Spacer(Modifier.height(28.dp))
+                    }
+                    HingeDividerOrGap(layout.hingeGapWidthDp)
+                    AnimatedContent(
+                        targetState = detailPage,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        transitionSpec = {
+                            if (reducedMotion) EnterTransition.None togetherWith ExitTransition.None
+                            else fadeIn() togetherWith fadeOut()
+                        },
+                        label = "settingsDetailPane",
+                    ) { target ->
+                        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                            ReadableWidthContainer(maxWidth = 640.dp) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    SettingsPageBody(target)
+                                    Spacer(Modifier.height(28.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            AnimatedContent(
+                targetState = page,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    if (reducedMotion) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        val forward = targetState != SettingsPage.TOP
+                        (fadeIn() + slideInHorizontally { if (forward) it / 10 else -it / 10 }) togetherWith
+                            (fadeOut() + slideOutHorizontally { if (forward) -it / 10 else it / 10 })
+                    }
+                },
+                label = "settingsPage",
+            ) { target ->
+                // Keep Scaffold padding inside the unbounded scroll child rather than on AnimatedContent:
+                // collapsing MediumFlexibleTopAppBar then shifts only this Box's placement instead of
+                // changing height constraints and re-measuring every settings card on every pixel.
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(padding),
+                    ) {
+                        ReadableWidthContainer(maxWidth = 640.dp) {
+                            Column(Modifier.fillMaxWidth()) {
+                                if (target != SettingsPage.TOP) Spacer(Modifier.height(8.dp))
+                                SettingsPageBody(target)
+                                Spacer(Modifier.height(28.dp))
+                            }
+                        }
                     }
                 }
             }

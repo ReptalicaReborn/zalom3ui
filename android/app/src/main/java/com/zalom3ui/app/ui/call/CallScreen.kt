@@ -27,8 +27,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -60,9 +63,12 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.zalom3ui.app.call.CallRecordingController
 import com.zalom3ui.app.ui.Avatar
+import com.zalom3ui.app.ui.LocalFoldableLayout
 import com.zalom3ui.app.ui.LocalUltraExpressive
 import com.zalom3ui.app.ui.avatarColors
 import kotlinx.coroutines.delay
@@ -132,6 +138,10 @@ fun CallScreen(
     val accent = remember(avatarKey) { avatarColors(avatarKey) }
     val isDark = scheme.surface.luminance() < 0.5f
     val pulsing = state.phase is CallPhase.Ringing || state.phase == CallPhase.Connecting
+    val layout = LocalFoldableLayout.current
+    val hingeTopDp = layout.hingeTopPaneHeightDp
+    val compact = layout.isCoverScreen || layout.isCompactHeight
+    val singleRowButtons = layout.heightDp < 320
 
     Box(
         Modifier
@@ -174,52 +184,191 @@ fun CallScreen(
             }
             .safeDrawingPadding(),
     ) {
-        Column(
-            Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Spacer(Modifier.height(48.dp))
-            PulsingAvatar(
-                name = state.name,
-                url = state.avatar.orEmpty(),
-                key = avatarKey,
-                ringColor = if (isDark) accent.container else accent.content,
-                pulsing = pulsing,
-            )
-            Spacer(Modifier.height(24.dp))
-            Text(
-                state.name.ifBlank { "Unknown" },
-                style = MaterialTheme.typography.headlineMedium,
-                color = scheme.onSurface,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                callStatusText(state),
-                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                color = scheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            if (state.micDenied) {
-                Spacer(Modifier.height(16.dp))
+        if (hingeTopDp != null) {
+            // Tabletop / Flex mode: caller identity above the hinge, controls below it.
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(hingeTopDp.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    PulsingAvatar(
+                        name = state.name,
+                        url = state.avatar.orEmpty(),
+                        key = avatarKey,
+                        ringColor = if (isDark) accent.container else accent.content,
+                        pulsing = pulsing,
+                        avatarSize = 104.dp,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        state.name.ifBlank { "Unknown" },
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = scheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        callStatusText(state),
+                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        color = scheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (state.micDenied) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Zalỏ needs the microphone to take calls. Allow it in the phone's app settings, or decline the call.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.error,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    state.notice?.let {
+                        Spacer(Modifier.height(10.dp))
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = scheme.error, textAlign = TextAlign.Center)
+                    }
+                    RecordingIndicator(Modifier.padding(top = 8.dp))
+                }
+                if (layout.hingeGapHeightDp > 0f) {
+                    Spacer(Modifier.height(layout.hingeGapHeightDp.dp))
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when (state.phase) {
+                        is CallPhase.Ringing -> RingingButtons(state, onAnswer, onAnswerWithVideo, onDecline, compact = false)
+                        CallPhase.Connecting, is CallPhase.Connected -> ConnectedButtons(state, onHangUp, onToggleMute, onToggleSpeaker, compact = false, singleRow = false)
+                        is CallPhase.Calling -> LabeledButton(Icons.Filled.CallEnd, "Cancel", MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError, onHangUp)
+                        CallPhase.Ended -> Unit
+                    }
+                }
+            }
+        } else if (compact) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    PulsingAvatar(
+                        name = state.name,
+                        url = state.avatar.orEmpty(),
+                        key = avatarKey,
+                        ringColor = if (isDark) accent.container else accent.content,
+                        pulsing = pulsing,
+                        avatarSize = 56.dp,
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            state.name.ifBlank { "Unknown" },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = scheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            callStatusText(state),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                            color = scheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        RecordingIndicator(Modifier.padding(top = 2.dp))
+                    }
+                }
+                if (state.micDenied) {
+                    Text(
+                        "Zalỏ needs the microphone to take calls.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.error,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                state.notice?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = scheme.error,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    when (state.phase) {
+                        is CallPhase.Ringing -> RingingButtons(state, onAnswer, onAnswerWithVideo, onDecline, compact = true)
+                        CallPhase.Connecting, is CallPhase.Connected -> ConnectedButtons(state, onHangUp, onToggleMute, onToggleSpeaker, compact = true, singleRow = singleRowButtons)
+                        is CallPhase.Calling -> LabeledButton(Icons.Filled.CallEnd, "Cancel", MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError, onHangUp, compact = true)
+                        CallPhase.Ended -> Unit
+                    }
+                }
+            }
+        } else {
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Spacer(Modifier.height(48.dp))
+                PulsingAvatar(
+                    name = state.name,
+                    url = state.avatar.orEmpty(),
+                    key = avatarKey,
+                    ringColor = if (isDark) accent.container else accent.content,
+                    pulsing = pulsing,
+                )
+                Spacer(Modifier.height(24.dp))
                 Text(
-                    "Zalỏ needs the microphone to take calls. Allow it in the phone's app settings, or decline the call.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = scheme.error,
+                    state.name.ifBlank { "Unknown" },
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = scheme.onSurface,
                     textAlign = TextAlign.Center,
                 )
-            }
-            state.notice?.let {
-                Spacer(Modifier.height(16.dp))
-                Text(it, style = MaterialTheme.typography.bodyMedium, color = scheme.error, textAlign = TextAlign.Center)
-            }
-            RecordingIndicator(Modifier.padding(top = 12.dp))
-            Box(Modifier.weight(1f))
-            when (state.phase) {
-                is CallPhase.Ringing -> RingingButtons(state, onAnswer, onAnswerWithVideo, onDecline)
-                CallPhase.Connecting, is CallPhase.Connected -> ConnectedButtons(state, onHangUp, onToggleMute, onToggleSpeaker)
-                is CallPhase.Calling -> LabeledButton(Icons.Filled.CallEnd, "Cancel", MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError, onHangUp)
-                CallPhase.Ended -> Unit
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    callStatusText(state),
+                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                    color = scheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                if (state.micDenied) {
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "Zalỏ needs the microphone to take calls. Allow it in the phone's app settings, or decline the call.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = scheme.error,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                state.notice?.let {
+                    Spacer(Modifier.height(16.dp))
+                    Text(it, style = MaterialTheme.typography.bodyMedium, color = scheme.error, textAlign = TextAlign.Center)
+                }
+                RecordingIndicator(Modifier.padding(top = 12.dp))
+                Box(Modifier.weight(1f))
+                when (state.phase) {
+                    is CallPhase.Ringing -> RingingButtons(state, onAnswer, onAnswerWithVideo, onDecline, compact = false)
+                    CallPhase.Connecting, is CallPhase.Connected -> ConnectedButtons(state, onHangUp, onToggleMute, onToggleSpeaker, compact = false, singleRow = false)
+                    is CallPhase.Calling -> LabeledButton(Icons.Filled.CallEnd, "Cancel", MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError, onHangUp)
+                    CallPhase.Ended -> Unit
+                }
             }
         }
     }
@@ -227,7 +376,14 @@ fun CallScreen(
 
 /** Caller avatar with two staggered expanding/fading halo rings while ringing or connecting. */
 @Composable
-private fun PulsingAvatar(name: String, url: String, key: String, ringColor: Color, pulsing: Boolean) {
+private fun PulsingAvatar(
+    name: String,
+    url: String,
+    key: String,
+    ringColor: Color,
+    pulsing: Boolean,
+    avatarSize: Dp = 128.dp,
+) {
     val haloModifier = if (pulsing) {
         val transition = rememberInfiniteTransition(label = "callHalo")
         val ring1 by transition.animateFloat(
@@ -251,7 +407,7 @@ private fun PulsingAvatar(name: String, url: String, key: String, ringColor: Col
         )
         Modifier.drawBehind {
             val baseRadius = size.minDimension / 2f
-            val maxSpread = 38.dp.toPx()
+            val maxSpread = (avatarSize * 0.3f).toPx()
             val strokePx = 2.dp.toPx()
             for (progress in floatArrayOf(ring1, ring2)) {
                 val radius = baseRadius + maxSpread * progress
@@ -263,8 +419,8 @@ private fun PulsingAvatar(name: String, url: String, key: String, ringColor: Col
     } else {
         Modifier
     }
-    Box(Modifier.size(128.dp).then(haloModifier), contentAlignment = Alignment.Center) {
-        Avatar(name = name, url = url, key = key, isGroup = false, size = 128.dp)
+    Box(Modifier.size(avatarSize).then(haloModifier), contentAlignment = Alignment.Center) {
+        Avatar(name = name, url = url, key = key, isGroup = false, size = avatarSize)
     }
 }
 
@@ -301,39 +457,69 @@ fun formatElapsed(millis: Long): String {
 }
 
 @Composable
-private fun RingingButtons(state: CallScreenState, onAnswer: () -> Unit, onAnswerWithVideo: () -> Unit, onDecline: () -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+private fun RingingButtons(
+    state: CallScreenState,
+    onAnswer: () -> Unit,
+    onAnswerWithVideo: () -> Unit,
+    onDecline: () -> Unit,
+    compact: Boolean = false,
+) {
+    Row(Modifier.widthIn(max = 460.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
         LabeledButton(
             Icons.Filled.CallEnd,
             "Decline",
             MaterialTheme.colorScheme.error,
             MaterialTheme.colorScheme.onError,
             onDecline,
+            compact = compact,
         )
-        if (!state.micDenied) LabeledButton(Icons.Filled.Call, "Answer", AnswerGreen, Color.White, onAnswer, emphasize = true)
+        if (!state.micDenied) {
+            LabeledButton(Icons.Filled.Call, "Answer", AnswerGreen, Color.White, onAnswer, emphasize = true, compact = compact)
+        }
         // Voice only stays one tap; the camera is something to choose, not a surprise.
         if (!state.micDenied && (state.phase as? CallPhase.Ringing)?.video == true) {
-            LabeledButton(Icons.Filled.Videocam, "Answer with video", AnswerGreen, Color.White, onAnswerWithVideo, emphasize = true)
+            LabeledButton(
+                Icons.Filled.Videocam,
+                if (compact) "Video" else "Answer with video",
+                AnswerGreen,
+                Color.White,
+                onAnswerWithVideo,
+                emphasize = true,
+                compact = compact,
+            )
         }
     }
 }
 
 @Composable
-private fun ConnectedButtons(state: CallScreenState, onHangUp: () -> Unit, onToggleMute: () -> Unit, onToggleSpeaker: () -> Unit) {
+private fun ConnectedButtons(
+    state: CallScreenState,
+    onHangUp: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit,
+    compact: Boolean = false,
+    singleRow: Boolean = false,
+) {
     val rec by CallRecordingController.state.collectAsState()
-    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(28.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+    if (singleRow) {
+        Row(
+            Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             ToggleButton(
                 if (state.muted) Icons.Filled.MicOff else Icons.Filled.Mic,
                 if (state.muted) "Unmute" else "Mute",
                 state.muted,
                 onToggleMute,
+                compact = true,
             )
             ToggleButton(
                 if (state.speakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                 "Speaker",
                 state.speakerOn,
                 onToggleSpeaker,
+                compact = true,
             )
             if (rec.available) {
                 ToggleButton(
@@ -341,10 +527,44 @@ private fun ConnectedButtons(state: CallScreenState, onHangUp: () -> Unit, onTog
                     if (rec.recording) "Stop" else "Record",
                     rec.recording,
                     CallRecordingController::toggle,
+                    compact = true,
+                )
+            }
+            HangUpButton(onHangUp, compact = true)
+        }
+        return
+    }
+    Column(
+        Modifier.widthIn(max = 460.dp).fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (compact) 14.dp else 28.dp),
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            ToggleButton(
+                if (state.muted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                if (state.muted) "Unmute" else "Mute",
+                state.muted,
+                onToggleMute,
+                compact = compact,
+            )
+            ToggleButton(
+                if (state.speakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                "Speaker",
+                state.speakerOn,
+                onToggleSpeaker,
+                compact = compact,
+            )
+            if (rec.available) {
+                ToggleButton(
+                    Icons.Filled.FiberManualRecord,
+                    if (rec.recording) "Stop" else "Record",
+                    rec.recording,
+                    CallRecordingController::toggle,
+                    compact = compact,
                 )
             }
         }
-        HangUpButton(onHangUp)
+        HangUpButton(onHangUp, compact = compact)
     }
 }
 
@@ -356,6 +576,7 @@ private fun LabeledButton(
     content: Color,
     onClick: () -> Unit,
     emphasize: Boolean = false,
+    compact: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -384,12 +605,22 @@ private fun LabeledButton(
         1f
     }
     val ultra = LocalUltraExpressive.current
+    val buttonSize = when {
+        compact -> 52.dp
+        ultra -> 112.dp
+        else -> 72.dp
+    }
+    val iconSize = when {
+        compact -> 24.dp
+        ultra -> 54.dp
+        else -> 32.dp
+    }
     val combinedScale = pressScale * idleScale
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         M3Surface(
             onClick = onClick,
             modifier = Modifier
-                .size(if (ultra) 112.dp else 72.dp)
+                .size(buttonSize)
                 .graphicsLayer {
                     scaleX = combinedScale
                     scaleY = combinedScale
@@ -401,7 +632,7 @@ private fun LabeledButton(
             interactionSource = interactionSource,
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = label, modifier = Modifier.size(if (ultra) 54.dp else 32.dp))
+                Icon(icon, contentDescription = label, modifier = Modifier.size(iconSize))
             }
         }
         Text(
@@ -409,13 +640,15 @@ private fun LabeledButton(
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 8.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = if (compact) 4.dp else 8.dp),
         )
     }
 }
 
 @Composable
-private fun HangUpButton(onClick: () -> Unit) {
+private fun HangUpButton(onClick: () -> Unit, compact: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
     val ultra = LocalUltraExpressive.current
     val interactionSource = remember { MutableInteractionSource() }
@@ -430,11 +663,26 @@ private fun HangUpButton(onClick: () -> Unit) {
         animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "hangUpElevation",
     )
+    val btnWidth = when {
+        compact -> 64.dp
+        ultra -> 156.dp
+        else -> 88.dp
+    }
+    val btnHeight = when {
+        compact -> 48.dp
+        ultra -> 104.dp
+        else -> 64.dp
+    }
+    val iconSize = when {
+        compact -> 24.dp
+        ultra -> 54.dp
+        else -> 32.dp
+    }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         M3Surface(
             onClick = onClick,
             modifier = Modifier
-                .size(width = if (ultra) 156.dp else 88.dp, height = if (ultra) 104.dp else 64.dp)
+                .size(width = btnWidth, height = btnHeight)
                 .graphicsLayer {
                     scaleX = scale
                     scaleY = scale
@@ -446,7 +694,7 @@ private fun HangUpButton(onClick: () -> Unit) {
             interactionSource = interactionSource,
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Filled.CallEnd, contentDescription = "Hang up", modifier = Modifier.size(if (ultra) 54.dp else 32.dp))
+                Icon(Icons.Filled.CallEnd, contentDescription = "Hang up", modifier = Modifier.size(iconSize))
             }
         }
         Text(
@@ -454,16 +702,17 @@ private fun HangUpButton(onClick: () -> Unit) {
             style = MaterialTheme.typography.labelMedium,
             color = scheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 8.dp),
+            modifier = Modifier.padding(top = if (compact) 4.dp else 8.dp),
         )
     }
 }
 
 @Composable
-private fun ToggleButton(icon: ImageVector, label: String, on: Boolean, onClick: () -> Unit) {
+private fun ToggleButton(icon: ImageVector, label: String, on: Boolean, onClick: () -> Unit, compact: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
+    val btnSize = if (compact) 48.dp else 64.dp
     val corner by animateDpAsState(
-        targetValue = if (on) 18.dp else 32.dp,
+        targetValue = if (on) (if (compact) 14.dp else 18.dp) else btnSize / 2,
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "toggleCorner",
     )
@@ -480,13 +729,13 @@ private fun ToggleButton(icon: ImageVector, label: String, on: Boolean, onClick:
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         M3Surface(
             onClick = onClick,
-            modifier = Modifier.size(64.dp),
+            modifier = Modifier.size(btnSize),
             shape = RoundedCornerShape(corner),
             color = container,
             contentColor = content,
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = label, modifier = Modifier.size(28.dp))
+                Icon(icon, contentDescription = label, modifier = Modifier.size(if (compact) 22.dp else 28.dp))
             }
         }
         Text(
@@ -494,7 +743,9 @@ private fun ToggleButton(icon: ImageVector, label: String, on: Boolean, onClick:
             style = MaterialTheme.typography.labelMedium,
             color = scheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.padding(top = 8.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = if (compact) 4.dp else 8.dp),
         )
     }
 }

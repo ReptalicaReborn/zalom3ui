@@ -40,22 +40,28 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MissedVideoCall
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
@@ -378,7 +384,8 @@ private fun VideoBubble(a: Attachment, onOutgoing: Boolean, edgeToEdge: Boolean)
 /** A sticker: the picture alone, no bubble. */
 @Composable
 fun StickerImage(url: String?, modifier: Modifier = Modifier) {
-    Box(modifier.size(128.dp), contentAlignment = Alignment.Center) {
+    val stickerSize = if (LocalFoldableLayout.current.isCoverScreen) 96.dp else 128.dp
+    Box(modifier.size(stickerSize), contentAlignment = Alignment.Center) {
         if (url != null) {
             // Placeholder under the sticker while it loads or if it fails; hidden in the draw phase once in so
             // transparent stickers don't show it through and RAM cache hits don't trigger a 2nd composition.
@@ -425,19 +432,24 @@ private fun UnavailableMediaRow(label: String, isVideo: Boolean, onOutgoing: Boo
 }
 
 /** The bubble-sized frame a photo, GIF or video preview is drawn in. */
-internal fun mediaFrameModifier(edgeToEdge: Boolean, aspect: Float): Modifier = if (edgeToEdge) {
+internal fun mediaFrameModifier(
+    edgeToEdge: Boolean,
+    aspect: Float,
+    maxWidthDp: Float = if (edgeToEdge) 280f else 260f,
+    maxHeightDp: Float? = null,
+): Modifier = if (edgeToEdge) {
     // Crop-scaled images draw past their bounds unless clipped (tall thumbnails spilled over the next message).
     Modifier
-        .widthIn(max = 280.dp)
+        .widthIn(max = maxWidthDp.dp)
         .fillMaxWidth()
-        .height(edgeToEdgeFrameHeightDp(aspect).dp)
+        .height((maxHeightDp ?: edgeToEdgeFrameHeightDp(aspect)).dp)
         .clipToBounds()
 } else {
     Modifier
-        .widthIn(max = 260.dp)
+        .widthIn(max = maxWidthDp.dp)
         .fillMaxWidth()
         .aspectRatio(aspect)
-        .heightIn(max = 360.dp)
+        .heightIn(max = (maxHeightDp ?: 360f).dp)
         .clip(RoundedCornerShape(12.dp))
 }
 
@@ -463,11 +475,29 @@ internal fun MediaFrame(
 ) {
     // Data saver: on a metered network the picture waits for a tap, unless Coil already has it cached.
     val saver = LocalDataSaver.current
+    val layout = LocalFoldableLayout.current
     var tapped by remember(url) { mutableStateOf(false) }
     val allowNetwork = mayUseNetwork(saver.enabled, saver.metered, tapped)
     var blocked by remember(url, allowNetwork) { mutableStateOf(false) }
     var activeUrl by remember(url, fallbackUrl) { mutableStateOf(url) }
-    val frameMod = frame ?: mediaFrameModifier(edgeToEdge, aspect)
+    val frameMod = frame ?: if (layout.isCoverScreen || layout.isCompactHeight || layout.isNarrowWidth) {
+        val adaptiveMaxWidth = (layout.widthDp * if (layout.isNarrowWidth) 0.80f else 0.72f)
+            .coerceIn(160f, if (edgeToEdge) 280f else 260f)
+        val adaptiveMaxHeight = adaptiveMediaMaxHeightDp(
+            aspect = aspect,
+            paneWidthDp = layout.widthDp.toFloat(),
+            windowHeightDp = layout.heightDp.toFloat(),
+            isCoverScreen = layout.isCoverScreen,
+        )
+        mediaFrameModifier(
+            edgeToEdge = edgeToEdge,
+            aspect = aspect,
+            maxWidthDp = adaptiveMaxWidth,
+            maxHeightDp = adaptiveMaxHeight,
+        )
+    } else {
+        mediaFrameModifier(edgeToEdge, aspect)
+    }
     // A photo we just sent can fail to load until Zalo has processed the upload, so a failure is retried a few
     // times (and on tap) before it counts. Each attempt is a new request; Coil caches no failures.
     var attempt by remember(url, fallbackUrl) { mutableStateOf(0) }
@@ -611,9 +641,10 @@ private fun CardRow(
     onClick: (() -> Unit)?,
 ) {
     val tint = if (onOutgoing) Color.White.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+    val narrow = LocalFoldableLayout.current.isNarrowWidth
     Row(
         Modifier
-            .widthIn(min = 200.dp, max = 280.dp)
+            .widthIn(min = if (narrow) 156.dp else 200.dp, max = 280.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(tint)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
@@ -845,7 +876,13 @@ private fun ContactSheet(a: Attachment, onDismiss: () -> Unit) {
     val person = a.userId?.takeIf { it.isNotBlank() }?.let { Person(id = it, name = name, avatar = a.thumb.orEmpty()) }
     val phone = a.phone
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState()) {
-        Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(bottom = 24.dp),
+        ) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1249,8 +1286,9 @@ private fun VoiceClip(a: Attachment, onOutgoing: Boolean) {
     val unplayedColor = playedColor.copy(alpha = 0.35f)
     val timerColor = LocalContentColor.current.copy(alpha = 0.8f)
 
+    val narrow = LocalFoldableLayout.current.isNarrowWidth
     Row(
-        modifier = Modifier.widthIn(min = 216.dp, max = 264.dp),
+        modifier = Modifier.widthIn(min = if (narrow) 164.dp else 216.dp, max = 264.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Surface(
@@ -1503,7 +1541,10 @@ fun PhotoViewer(
 
     val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     val effectsSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
-    val dismissThresholdPx = with(density) { 140.dp.toPx() }
+    val layout = LocalFoldableLayout.current
+    val hingeTopDp = layout.hingeTopPaneHeightDp
+    val dismissThresholdDp = minOf(140.dp, (layout.heightDp * 0.25f).dp.coerceAtLeast(64.dp))
+    val dismissThresholdPx = with(density) { dismissThresholdDp.toPx() }
 
     val pagerState = rememberPagerState(
         initialPage = initialIndex.coerceIn(0, (photos.size - 1).coerceAtLeast(0)),
@@ -1529,219 +1570,286 @@ fun PhotoViewer(
     val isSwiping = abs(dismissOffsetY) > 1f
     val currentUrl = photos.getOrElse(pagerState.currentPage) { photos.first() }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = scrimAlpha))
-                .onSizeChanged { viewportSize = it },
-        ) {
-            HorizontalPager(
-                state = pagerState,
-                userScrollEnabled = scale <= 1.01f && !isSwiping,
-                modifier = Modifier.fillMaxSize(),
-            ) { page ->
-                val pageUrl = photos.getOrNull(page) ?: return@HorizontalPager
-                val isCurrentPage = page == pagerState.currentPage
+    @Composable
+    fun PhotoPager(modifier: Modifier) {
+        HorizontalPager(
+            state = pagerState,
+            userScrollEnabled = scale <= 1.01f && !isSwiping,
+            modifier = modifier,
+        ) { page ->
+            val pageUrl = photos.getOrNull(page) ?: return@HorizontalPager
+            val isCurrentPage = page == pagerState.currentPage
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(page, spatialSpec, dismissThresholdPx) {
-                            awaitEachGesture {
-                                var zoomAcc = 1f
-                                var panAcc = Offset.Zero
-                                var pastTouchSlop = false
-                                val touchSlop = viewConfiguration.touchSlop
-                                var swipingToDismiss = false
-                                var wasCanceled = false
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(page, spatialSpec, dismissThresholdPx) {
+                        awaitEachGesture {
+                            var zoomAcc = 1f
+                            var panAcc = Offset.Zero
+                            var pastTouchSlop = false
+                            val touchSlop = viewConfiguration.touchSlop
+                            var swipingToDismiss = false
+                            var wasCanceled = false
 
-                                awaitFirstDown(requireUnconsumed = false)
-                                do {
-                                    val event = awaitPointerEvent()
-                                    val canceled = event.changes.any { it.isConsumed }
-                                    if (canceled) {
-                                        wasCanceled = true
-                                    } else {
-                                        val zoomChange = event.calculateZoom()
-                                        val panChange = event.calculatePan()
-                                        val pointerCount = event.changes.count { it.pressed }
+                            awaitFirstDown(requireUnconsumed = false)
+                            do {
+                                val event = awaitPointerEvent()
+                                val canceled = event.changes.any { it.isConsumed }
+                                if (canceled) {
+                                    wasCanceled = true
+                                } else {
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val pointerCount = event.changes.count { it.pressed }
 
-                                        if (!pastTouchSlop) {
-                                            zoomAcc *= zoomChange
-                                            panAcc += panChange
-                                            val centroidSize = event.calculateCentroidSize(useCurrent = false)
-                                            val zoomMotion = abs(1f - zoomAcc) * centroidSize
-                                            val panMotion = panAcc.getDistance()
-                                            if (pointerCount >= 2 || zoomMotion > touchSlop || panMotion > touchSlop) {
-                                                pastTouchSlop = true
-                                                if (pointerCount < 2 && scale <= 1.01f && abs(panAcc.y) > abs(panAcc.x)) {
-                                                    swipingToDismiss = true
-                                                    animJob?.cancel()
-                                                } else if (pointerCount >= 2 || scale > 1.01f) {
-                                                    animJob?.cancel()
-                                                }
+                                    if (!pastTouchSlop) {
+                                        zoomAcc *= zoomChange
+                                        panAcc += panChange
+                                        val centroidSize = event.calculateCentroidSize(useCurrent = false)
+                                        val zoomMotion = abs(1f - zoomAcc) * centroidSize
+                                        val panMotion = panAcc.getDistance()
+                                        if (pointerCount >= 2 || zoomMotion > touchSlop || panMotion > touchSlop) {
+                                            pastTouchSlop = true
+                                            if (pointerCount < 2 && scale <= 1.01f && abs(panAcc.y) > abs(panAcc.x)) {
+                                                swipingToDismiss = true
+                                                animJob?.cancel()
+                                            } else if (pointerCount >= 2 || scale > 1.01f) {
+                                                animJob?.cancel()
                                             }
                                         }
+                                    }
 
-                                        if (pastTouchSlop) {
-                                            if (pointerCount >= 2 || (scale > 1.01f && !swipingToDismiss)) {
-                                                swipingToDismiss = false
-                                                if (dismissOffsetY != 0f) dismissOffsetY = 0f
-                                                val newScale = (scale * zoomChange).coerceIn(1f, 4f)
-                                                val centroid = event.calculateCentroid(useCurrent = false)
-                                                val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
-                                                val scaleRatio = if (scale > 0f) newScale / scale else 1f
-                                                val focusOffset = (centroid - center - offset) * (scaleRatio - 1f)
-                                                val candidateOffset = if (newScale <= 1.01f) {
-                                                    Offset.Zero
-                                                } else {
-                                                    offset + panChange - focusOffset
-                                                }
-                                                scale = newScale
-                                                offset = clampPhotoOffset(candidateOffset, newScale, viewportSize)
-                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                                            } else if (swipingToDismiss && scale <= 1.01f) {
-                                                dismissOffsetY += panChange.y
-                                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                    if (pastTouchSlop) {
+                                        if (pointerCount >= 2 || (scale > 1.01f && !swipingToDismiss)) {
+                                            swipingToDismiss = false
+                                            if (dismissOffsetY != 0f) dismissOffsetY = 0f
+                                            val newScale = (scale * zoomChange).coerceIn(1f, 4f)
+                                            val centroid = event.calculateCentroid(useCurrent = false)
+                                            val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                                            val scaleRatio = if (scale > 0f) newScale / scale else 1f
+                                            val focusOffset = (centroid - center - offset) * (scaleRatio - 1f)
+                                            val candidateOffset = if (newScale <= 1.01f) {
+                                                Offset.Zero
+                                            } else {
+                                                offset + panChange - focusOffset
                                             }
-                                            // Horizontal drags at 1x zoom (scale <= 1.01f) are left unconsumed so HorizontalPager advances smoothly.
+                                            scale = newScale
+                                            offset = clampPhotoOffset(candidateOffset, newScale, viewportSize)
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                                        } else if (swipingToDismiss && scale <= 1.01f) {
+                                            dismissOffsetY += panChange.y
+                                            event.changes.forEach { if (it.positionChanged()) it.consume() }
                                         }
+                                        // Horizontal drags at 1x zoom (scale <= 1.01f) are left unconsumed so HorizontalPager advances smoothly.
                                     }
-                                } while (!wasCanceled && event.changes.any { it.pressed })
+                                }
+                            } while (!wasCanceled && event.changes.any { it.pressed })
 
-                                if (swipingToDismiss) {
-                                    if (!wasCanceled && abs(dismissOffsetY) >= dismissThresholdPx) {
-                                        currentOnDismiss()
-                                    } else if (dismissOffsetY != 0f) {
-                                        val startY = dismissOffsetY
-                                        animJob?.cancel()
-                                        animJob = scope.launch {
-                                            animate(
-                                                initialValue = startY,
-                                                targetValue = 0f,
-                                                animationSpec = spatialSpec,
-                                            ) { value, _ -> dismissOffsetY = value }
-                                        }
-                                    }
-                                } else if (scale < 1.02f && (scale != 1f || offset != Offset.Zero)) {
-                                    val startScale = scale
-                                    val startOffset = offset
+                            if (swipingToDismiss) {
+                                if (!wasCanceled && abs(dismissOffsetY) >= dismissThresholdPx) {
+                                    currentOnDismiss()
+                                } else if (dismissOffsetY != 0f) {
+                                    val startY = dismissOffsetY
                                     animJob?.cancel()
                                     animJob = scope.launch {
                                         animate(
-                                            initialValue = 0f,
-                                            targetValue = 1f,
+                                            initialValue = startY,
+                                            targetValue = 0f,
                                             animationSpec = spatialSpec,
-                                        ) { t, _ ->
-                                            val nextScale = (startScale + (1f - startScale) * t).coerceIn(1f, 4f)
-                                            scale = nextScale
-                                            offset = clampPhotoOffset(
-                                                Offset(startOffset.x * (1f - t), startOffset.y * (1f - t)),
-                                                nextScale,
-                                                viewportSize,
-                                            )
-                                        }
+                                        ) { value, _ -> dismissOffsetY = value }
+                                    }
+                                }
+                            } else if (scale < 1.02f && (scale != 1f || offset != Offset.Zero)) {
+                                val startScale = scale
+                                val startOffset = offset
+                                animJob?.cancel()
+                                animJob = scope.launch {
+                                    animate(
+                                        initialValue = 0f,
+                                        targetValue = 1f,
+                                        animationSpec = spatialSpec,
+                                    ) { t, _ ->
+                                        val nextScale = (startScale + (1f - startScale) * t).coerceIn(1f, 4f)
+                                        scale = nextScale
+                                        offset = clampPhotoOffset(
+                                            Offset(startOffset.x * (1f - t), startOffset.y * (1f - t)),
+                                            nextScale,
+                                            viewportSize,
+                                        )
                                     }
                                 }
                             }
                         }
-                        .pointerInput(page, spatialSpec) {
-                            detectTapGestures(
-                                onTap = { showChrome = !showChrome },
-                                onDoubleTap = { tap ->
-                                    animJob?.cancel()
-                                    val startScale = scale
-                                    val startOffset = offset
-                                    val targetScale = if (startScale > 1.05f) 1f else 2.5f
-                                    val targetOffset = if (targetScale <= 1f) {
-                                        Offset.Zero
-                                    } else {
-                                        val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
-                                        val rel = tap - center
-                                        clampPhotoOffset(-rel * (targetScale - 1f), targetScale, viewportSize)
+                    }
+                    .pointerInput(page, spatialSpec) {
+                        detectTapGestures(
+                            onTap = { showChrome = !showChrome },
+                            onDoubleTap = { tap ->
+                                animJob?.cancel()
+                                val startScale = scale
+                                val startOffset = offset
+                                val targetScale = if (startScale > 1.05f) 1f else 2.5f
+                                val targetOffset = if (targetScale <= 1f) {
+                                    Offset.Zero
+                                } else {
+                                    val center = Offset(viewportSize.width / 2f, viewportSize.height / 2f)
+                                    val rel = tap - center
+                                    clampPhotoOffset(-rel * (targetScale - 1f), targetScale, viewportSize)
+                                }
+                                animJob = scope.launch {
+                                    animate(
+                                        initialValue = 0f,
+                                        targetValue = 1f,
+                                        animationSpec = spatialSpec,
+                                    ) { t, _ ->
+                                        val nextScale = (startScale + (targetScale - startScale) * t).coerceIn(1f, 4f)
+                                        scale = nextScale
+                                        offset = clampPhotoOffset(
+                                            Offset(
+                                                startOffset.x + (targetOffset.x - startOffset.x) * t,
+                                                startOffset.y + (targetOffset.y - startOffset.y) * t,
+                                            ),
+                                            nextScale,
+                                            viewportSize,
+                                        )
                                     }
-                                    animJob = scope.launch {
-                                        animate(
-                                            initialValue = 0f,
-                                            targetValue = 1f,
-                                            animationSpec = spatialSpec,
-                                        ) { t, _ ->
-                                            val nextScale = (startScale + (targetScale - startScale) * t).coerceIn(1f, 4f)
-                                            scale = nextScale
-                                            offset = clampPhotoOffset(
-                                                Offset(
-                                                    startOffset.x + (targetOffset.x - startOffset.x) * t,
-                                                    startOffset.y + (targetOffset.y - startOffset.y) * t,
-                                                ),
-                                                nextScale,
-                                                viewportSize,
-                                            )
-                                        }
-                                    }
-                                },
-                            )
-                        },
-                ) {
-                    // The zoom/dismiss transform is on the wrapper, so the loading and error states move with it too.
-                    var pageState by remember(pageUrl) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                if (isCurrentPage) {
-                                    scaleX = scale * dismissScale
-                                    scaleY = scale * dismissScale
-                                    translationX = offset.x
-                                    translationY = offset.y + dismissOffsetY
                                 }
                             },
-                    ) {
-                        AsyncImage(
-                            model = pageUrl,
-                            contentDescription = "Photo",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                            onState = { pageState = it },
                         )
-                        when (pageState) {
-                            is AsyncImagePainter.State.Success -> {}
-                            is AsyncImagePainter.State.Error -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Outlined.Image,
-                                    contentDescription = "Couldn't load photo",
-                                    tint = Color.White.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(48.dp),
-                                )
+                    },
+            ) {
+                // The zoom/dismiss transform is on the wrapper, so the loading and error states move with it too.
+                var pageState by remember(pageUrl) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (isCurrentPage) {
+                                scaleX = scale * dismissScale
+                                scaleY = scale * dismissScale
+                                translationX = offset.x
+                                translationY = offset.y + dismissOffsetY
                             }
-                            else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                LoadingIndicator(color = Color.White)
-                            }
+                        },
+                ) {
+                    AsyncImage(
+                        model = pageUrl,
+                        contentDescription = "Photo",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize(),
+                        onState = { pageState = it },
+                    )
+                    when (pageState) {
+                        is AsyncImagePainter.State.Success -> {}
+                        is AsyncImagePainter.State.Error -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Outlined.Image,
+                                contentDescription = "Couldn't load photo",
+                                tint = Color.White.copy(alpha = 0.6f),
+                                modifier = Modifier.size(48.dp),
+                            )
+                        }
+                        else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            LoadingIndicator(color = Color.White)
                         }
                     }
                 }
             }
+        }
+    }
 
-            // Top translucent gradient bar with optional subtitle, gallery pill counter, and Close button.
-            AnimatedVisibility(
-                visible = showChrome && !isSwiping,
-                enter = fadeIn(animationSpec = effectsSpec),
-                exit = fadeOut(animationSpec = effectsSpec),
-                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+    @Composable
+    fun PhotoActionToolbar(includeClose: Boolean = false) {
+        HorizontalFloatingToolbar(
+            expanded = true,
+            colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
+                toolbarContainerColor = Color(0xCC1E1F22),
+                toolbarContentColor = Color.White,
+            ),
+        ) {
+            IconButton(
+                enabled = !busyAction,
+                onClick = {
+                    val targetUrl = currentUrl
+                    busyAction = true
+                    scope.launch {
+                        val ok = try {
+                            val bmp = loadPhotoBitmap(context, targetUrl)
+                            if (bmp != null) savePhotoToGallery(context, bmp) else false
+                        } finally {
+                            busyAction = false
+                        }
+                        Toast.makeText(
+                            context,
+                            if (ok) "Saved to gallery" else "Couldn't save photo",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                },
             ) {
-                Box(
-                    modifier = Modifier
+                Icon(Icons.Outlined.Download, contentDescription = "Save to gallery")
+            }
+            IconButton(
+                enabled = !busyAction,
+                onClick = {
+                    val targetUrl = currentUrl
+                    busyAction = true
+                    scope.launch {
+                        val ok = try {
+                            val bmp = loadPhotoBitmap(context, targetUrl)
+                            if (bmp != null) sharePhoto(context, bmp) else false
+                        } finally {
+                            busyAction = false
+                        }
+                        if (!ok) {
+                            Toast.makeText(context, "Couldn't share photo", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+            ) {
+                Icon(Icons.Outlined.Share, contentDescription = "Share")
+            }
+            IconButton(onClick = { openExternally(context, currentUrl, "image/*") }) {
+                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = "Open in another app")
+            }
+            if (includeClose) {
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        if (hingeTopDp != null) {
+            // Tabletop / Flex mode: photo above the hinge, metadata and controls below it.
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = scrimAlpha)),
+            ) {
+                PhotoPager(
+                    Modifier
                         .fillMaxWidth()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent),
-                            ),
-                        )
-                        .statusBarsPadding()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                        .height(hingeTopDp.dp)
+                        .onSizeChanged { viewportSize = it },
+                )
+                if (layout.hingeGapHeightDp > 0f) {
+                    Spacer(Modifier.height(layout.hingeGapHeightDp.dp))
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(Color(0xFF101216))
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     if (!subtitle.isNullOrBlank()) {
                         Text(
@@ -1750,9 +1858,6 @@ fun PhotoViewer(
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .align(Alignment.CenterStart)
-                                .padding(start = 8.dp, end = if (photos.size > 1) 128.dp else 56.dp),
                         )
                     }
                     if (photos.size > 1) {
@@ -1760,7 +1865,6 @@ fun PhotoViewer(
                             shape = CircleShape,
                             color = Color(0x991E1F22),
                             contentColor = Color.White,
-                            modifier = Modifier.align(Alignment.Center),
                         ) {
                             Text(
                                 text = "${pagerState.currentPage + 1} / ${photos.size}",
@@ -1772,77 +1876,85 @@ fun PhotoViewer(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.align(Alignment.CenterEnd),
-                    ) {
-                        Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
-                    }
+                    PhotoActionToolbar(includeClose = true)
                 }
             }
-
-            // Bottom M3 Expressive floating toolbar: Save to gallery, Share, Open externally.
-            AnimatedVisibility(
-                visible = showChrome && !isSwiping,
-                enter = fadeIn(animationSpec = effectsSpec),
-                exit = fadeOut(animationSpec = effectsSpec),
+        } else {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(bottom = 16.dp),
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .onSizeChanged { viewportSize = it },
             ) {
-                HorizontalFloatingToolbar(
-                    expanded = true,
-                    colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-                        toolbarContainerColor = Color(0xCC1E1F22),
-                        toolbarContentColor = Color.White,
-                    ),
+                PhotoPager(Modifier.fillMaxSize())
+
+                // Top translucent gradient bar with optional subtitle, gallery pill counter, and Close button.
+                AnimatedVisibility(
+                    visible = showChrome && !isSwiping,
+                    enter = fadeIn(animationSpec = effectsSpec),
+                    exit = fadeOut(animationSpec = effectsSpec),
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
                 ) {
-                    IconButton(
-                        enabled = !busyAction,
-                        onClick = {
-                            val targetUrl = currentUrl
-                            busyAction = true
-                            scope.launch {
-                                val ok = try {
-                                    val bmp = loadPhotoBitmap(context, targetUrl)
-                                    if (bmp != null) savePhotoToGallery(context, bmp) else false
-                                } finally {
-                                    busyAction = false
-                                }
-                                Toast.makeText(
-                                    context,
-                                    if (ok) "Saved to gallery" else "Couldn't save photo",
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        },
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent),
+                                ),
+                            )
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
                     ) {
-                        Icon(Icons.Outlined.Download, contentDescription = "Save to gallery")
-                    }
-                    IconButton(
-                        enabled = !busyAction,
-                        onClick = {
-                            val targetUrl = currentUrl
-                            busyAction = true
-                            scope.launch {
-                                val ok = try {
-                                    val bmp = loadPhotoBitmap(context, targetUrl)
-                                    if (bmp != null) sharePhoto(context, bmp) else false
-                                } finally {
-                                    busyAction = false
-                                }
-                                if (!ok) {
-                                    Toast.makeText(context, "Couldn't share photo", Toast.LENGTH_SHORT).show()
-                                }
+                        if (!subtitle.isNullOrBlank()) {
+                            Text(
+                                subtitle,
+                                color = Color.White,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .align(Alignment.CenterStart)
+                                    .padding(start = 8.dp, end = if (photos.size > 1) 128.dp else 56.dp),
+                            )
+                        }
+                        if (photos.size > 1) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0x991E1F22),
+                                contentColor = Color.White,
+                                modifier = Modifier.align(Alignment.Center),
+                            ) {
+                                Text(
+                                    text = "${pagerState.currentPage + 1} / ${photos.size}",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                )
                             }
-                        },
-                    ) {
-                        Icon(Icons.Outlined.Share, contentDescription = "Share")
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        ) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Close", tint = Color.White)
+                        }
                     }
-                    IconButton(onClick = { openExternally(context, currentUrl, "image/*") }) {
-                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = "Open in another app")
-                    }
+                }
+
+                // Bottom M3 Expressive floating toolbar: Save to gallery, Share, Open externally.
+                AnimatedVisibility(
+                    visible = showChrome && !isSwiping,
+                    enter = fadeIn(animationSpec = effectsSpec),
+                    exit = fadeOut(animationSpec = effectsSpec),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+                        .padding(bottom = 16.dp),
+                ) {
+                    PhotoActionToolbar(includeClose = false)
                 }
             }
         }

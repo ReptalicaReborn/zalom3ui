@@ -117,8 +117,9 @@ fun EmojiStickerDrawer(
     onSendFile: (android.net.Uri) -> Unit = {},
 ) {
     var showStickers by rememberSaveable { mutableStateOf(false) }
+    val layout = LocalFoldableLayout.current
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = modifier) {
-        Column(Modifier.fillMaxWidth().height(320.dp)) {
+        Column(Modifier.fillMaxWidth().height(adaptiveDrawerHeightDp(layout.heightDp, layout.posture))) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -180,8 +181,9 @@ fun EmojiStickerDrawer(
 /** Emoji grid with category icon tabs shown in place of the keyboard. */
 @Composable
 fun EmojiPanel(onEmoji: (String) -> Unit, onBackspace: () -> Unit, modifier: Modifier = Modifier) {
+    val layout = LocalFoldableLayout.current
     Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, modifier = modifier) {
-        Column(Modifier.fillMaxWidth().height(288.dp)) {
+        Column(Modifier.fillMaxWidth().height(adaptiveDrawerHeightDp(layout.heightDp, layout.posture).coerceAtMost(288.dp))) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     "Emoji",
@@ -200,6 +202,7 @@ fun EmojiPanel(onEmoji: (String) -> Unit, onBackspace: () -> Unit, modifier: Mod
 internal fun EmojiCategoryGrid(onEmoji: (String) -> Unit, modifier: Modifier = Modifier) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val selected = EMOJI_CATEGORIES[tab.coerceIn(0, EMOJI_CATEGORIES.lastIndex)]
+    val cover = LocalFoldableLayout.current.isCoverScreen
     Column(modifier) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
@@ -226,7 +229,7 @@ internal fun EmojiCategoryGrid(onEmoji: (String) -> Unit, modifier: Modifier = M
             }
         }
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(48.dp),
+            columns = GridCells.Adaptive(if (cover) 40.dp else 48.dp),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
             modifier = Modifier.weight(1f),
         ) {
@@ -234,7 +237,7 @@ internal fun EmojiCategoryGrid(onEmoji: (String) -> Unit, modifier: Modifier = M
                 Box(
                     Modifier.aspectRatio(1f).clip(CircleShape).clickable { onEmoji(emoji) },
                     contentAlignment = Alignment.Center,
-                ) { Text(emoji, fontSize = 26.sp) }
+                ) { Text(emoji, fontSize = if (cover) 22.sp else 26.sp) }
             }
         }
     }

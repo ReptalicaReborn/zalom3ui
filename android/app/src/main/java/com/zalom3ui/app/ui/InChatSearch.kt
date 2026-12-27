@@ -109,10 +109,16 @@ fun InChatSearchBar(
         tonalElevation = 2.dp,
     ) {
         Column {
+            val cover = LocalFoldableLayout.current.isCoverScreen
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    .padding(
+                        start = if (cover) 8.dp else 12.dp,
+                        end = if (cover) 2.dp else 4.dp,
+                        top = if (cover) 4.dp else 6.dp,
+                        bottom = if (cover) 4.dp else 6.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {

@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -29,6 +30,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Logout
@@ -66,7 +68,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MediumFlexibleTopAppBar
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -217,136 +218,113 @@ fun ChatInfoScreen(
     }
 
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val layout = LocalFoldableLayout.current
+    val cover = layout.isCoverScreen
 
-    Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            MediumFlexibleTopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                title = { Text(if (isGroup) "Group info" else "Chat info", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
-                },
-                scrollBehavior = scrollBehavior,
-            )
-        },
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+    val headerContent: @Composable () -> Unit = {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (cover) 16.dp else 24.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            item(key = "header") {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    HeroAvatar(
-                        name = chat.name,
-                        url = thread?.avatar.orEmpty(),
-                        key = chat.ref.key,
-                        isGroup = isGroup,
-                    )
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        chat.name,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val lastOnline = userInfo?.lastOnline ?: chat.lastOnline
-                    val subtitle = when {
-                        isGroup && chat.members != null -> "${chat.members.size + 1} members"
-                        isGroup -> "Group conversation"
-                        lastOnline != null -> formatPresence(lastOnline)
-                        else -> null
-                    }
-                    subtitle?.let {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            it,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                    if (muted && thread?.mutedUntil != null) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            muteLabel(thread.mutedUntil),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                }
+            HeroAvatar(
+                name = chat.name,
+                url = thread?.avatar.orEmpty(),
+                key = chat.ref.key,
+                isGroup = isGroup,
+            )
+            Spacer(Modifier.height(if (cover) 10.dp else 14.dp))
+            Text(
+                chat.name,
+                style = if (cover) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val lastOnline = userInfo?.lastOnline ?: chat.lastOnline
+            val subtitle = when {
+                isGroup && chat.members != null -> "${chat.members.size + 1} members"
+                isGroup -> "Group conversation"
+                lastOnline != null -> formatPresence(lastOnline)
+                else -> null
             }
-
-            item(key = "chat_note") { ChatNoteCard(chat.ref) }
-
-            item(key = "quick_actions") {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                ) {
-                    QuickActionButton(
-                        label = "Search",
-                        icon = Icons.Outlined.Search,
-                        checked = false,
-                        shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
-                        onClick = onSearch,
-                        modifier = Modifier.weight(1f),
-                    )
-                    QuickActionButton(
-                        label = if (muted) "Unmute" else "Mute",
-                        icon = if (muted) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications,
-                        checked = muted,
-                        shapes = ButtonGroupDefaults.connectedMiddleButtonShapes(),
-                        onClick = { if (muted) onMute(null) else dialog = "mute" },
-                        modifier = Modifier.weight(1f),
-                    )
-                    QuickActionButton(
-                        label = if (pinned) "Unpin" else "Pin",
-                        icon = if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                        checked = pinned,
-                        shapes = ButtonGroupDefaults.connectedMiddleButtonShapes(),
-                        onClick = { onPin(!pinned) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (isGroup) {
-                        QuickActionButton(
-                            label = "Add",
-                            icon = Icons.Outlined.PersonAdd,
-                            checked = false,
-                            shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                            onClick = onAddMembers,
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else {
-                        QuickActionButton(
-                            label = "Unread",
-                            icon = Icons.Outlined.MarkChatUnread,
-                            checked = false,
-                            shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
-                            onClick = onMarkUnread,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
+            subtitle?.let {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
             }
+            if (muted && thread?.mutedUntil != null) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    muteLabel(thread.mutedUntil),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
 
+    val quickActionsContent: @Composable () -> Unit = {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+        ) {
+            QuickActionButton(
+                label = "Search",
+                icon = Icons.Outlined.Search,
+                checked = false,
+                shapes = ButtonGroupDefaults.connectedLeadingButtonShapes(),
+                onClick = onSearch,
+                modifier = Modifier.weight(1f),
+            )
+            QuickActionButton(
+                label = if (muted) "Unmute" else "Mute",
+                icon = if (muted) Icons.Outlined.NotificationsOff else Icons.Outlined.Notifications,
+                checked = muted,
+                shapes = ButtonGroupDefaults.connectedMiddleButtonShapes(),
+                onClick = { if (muted) onMute(null) else dialog = "mute" },
+                modifier = Modifier.weight(1f),
+            )
+            QuickActionButton(
+                label = if (pinned) "Unpin" else "Pin",
+                icon = if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                checked = pinned,
+                shapes = ButtonGroupDefaults.connectedMiddleButtonShapes(),
+                onClick = { onPin(!pinned) },
+                modifier = Modifier.weight(1f),
+            )
+            if (isGroup) {
+                QuickActionButton(
+                    label = "Add",
+                    icon = Icons.Outlined.PersonAdd,
+                    checked = false,
+                    shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                    onClick = onAddMembers,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                QuickActionButton(
+                    label = "Unread",
+                    icon = Icons.Outlined.MarkChatUnread,
+                    checked = false,
+                    shapes = ButtonGroupDefaults.connectedTrailingButtonShapes(),
+                    onClick = onMarkUnread,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+
+    val renderCards: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
             item(key = "shared_media") {
                 InfoSectionCard {
                     Row(
@@ -725,6 +703,63 @@ fun ChatInfoScreen(
                     )
                 }
             }
+    }
+
+    Scaffold(
+        contentWindowInsets = safeSystemBarInsets(),
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            AdaptiveTopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                title = { Text(if (isGroup) "Group info" else "Chat info", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                scrollBehavior = scrollBehavior,
+            )
+        },
+    ) { padding ->
+        if (layout.isTwoPane) {
+            BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+                val leftWidth = adaptiveListPaneWidth(maxWidth.value.toInt(), layout.posture)
+                Row(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier
+                            .width(leftWidth)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                    ) {
+                        headerContent()
+                        quickActionsContent()
+                        ChatNoteCard(chat.ref)
+                    }
+                    HingeDividerOrGap(layout.hingeGapWidthDp)
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        content = renderCards,
+                    )
+                }
+            }
+        } else {
+            ReadableWidthContainer(maxWidth = 640.dp) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(padding),
+                    contentPadding = PaddingValues(bottom = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    item(key = "header") { headerContent() }
+                    item(key = "chat_note") { ChatNoteCard(chat.ref) }
+                    item(key = "quick_actions") { quickActionsContent() }
+                    renderCards()
+                }
+            }
         }
     }
 
@@ -949,6 +984,7 @@ private fun GroupNotesSheet(
     onDismiss: () -> Unit,
     onCreateNote: () -> Unit,
 ) {
+    val layout = LocalFoldableLayout.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -957,7 +993,10 @@ private fun GroupNotesSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .heightIn(min = 200.dp, max = 520.dp)
+                .heightIn(
+                    min = if (layout.isCompactHeight) 140.dp else 200.dp,
+                    max = adaptiveSheetMaxHeightDp(layout.heightDp),
+                )
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1174,21 +1213,23 @@ private fun ChatAccentCard(
 /** 92.dp hero avatar: circular for 1:1 conversations, expressive squircle for groups. */
 @Composable
 private fun HeroAvatar(name: String, url: String, key: String, isGroup: Boolean) {
-    val shape = if (isGroup) RoundedCornerShape(28.dp) else CircleShape
+    val cover = LocalFoldableLayout.current.isCoverScreen
+    val avatarSize = if (cover) 64.dp else 92.dp
+    val shape = if (isGroup) RoundedCornerShape(if (cover) 20.dp else 28.dp) else CircleShape
     val fallback = @Composable {
         val colors = avatarColors(key)
         Box(
-            Modifier.size(92.dp).clip(shape).background(colors.container),
+            Modifier.size(avatarSize).clip(shape).background(colors.container),
             contentAlignment = Alignment.Center,
         ) {
             if (isGroup && name.isBlank()) {
-                Icon(Icons.Outlined.Groups, contentDescription = null, tint = colors.content, modifier = Modifier.size(44.dp))
+                Icon(Icons.Outlined.Groups, contentDescription = null, tint = colors.content, modifier = Modifier.size(if (cover) 32.dp else 44.dp))
             } else {
                 Text(
                     initial(name),
                     color = colors.content,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 36.sp,
+                    fontSize = if (cover) 26.sp else 36.sp,
                 )
             }
         }
@@ -1198,7 +1239,7 @@ private fun HeroAvatar(name: String, url: String, key: String, isGroup: Boolean)
     } else {
         // Picture over the initials; the initials hide once it is in, so transparent pictures don't show them through.
         var loaded by remember(url) { mutableStateOf(false) }
-        Box(Modifier.size(92.dp).clip(shape)) {
+        Box(Modifier.size(avatarSize).clip(shape)) {
             if (!loaded) fallback()
             AsyncImage(
                 model = url,
