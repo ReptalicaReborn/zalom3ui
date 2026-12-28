@@ -19,14 +19,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -83,6 +84,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -132,16 +134,40 @@ private enum class SettingsPage(val title: String) {
     DEVELOPER("Developer"),
 }
 
-/** One row of the top-level Settings list: icon, title, one-line state, chevron. */
+/**
+ * One row of the top-level Settings list: icon, title, one-line state. On its own screen it has a chevron; beside the
+ * open page ([inPane]) it is highlighted while its page is the one shown ([selected]).
+ */
 @Composable
-private fun SettingsCategoryRow(icon: ImageVector, title: String, summary: String, onClick: () -> Unit) {
+private fun SettingsCategoryRow(
+    icon: ImageVector,
+    title: String,
+    summary: String,
+    inPane: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = if (selected) {
+        ListItemDefaults.colors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            headlineColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            leadingIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            supportingColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        )
+    } else {
+        ListItemDefaults.colors(containerColor = Color.Transparent)
+    }
     ListItem(
-        modifier = Modifier.clickable(onClick = onClick),
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+        modifier = if (inPane) {
+            Modifier.selectable(selected = selected, role = Role.Tab, onClick = onClick)
+        } else {
+            Modifier.clickable(onClick = onClick)
+        },
+        colors = colors,
         leadingContent = { Icon(icon, null) },
         headlineContent = { Text(title) },
-        supportingContent = { Text(summary, maxLines = 1) },
-        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+        supportingContent = { Text(summary, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        trailingContent = if (inPane) null else ({ Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) }),
     )
 }
 
@@ -200,19 +226,31 @@ fun SettingsScreen(
     val detailPage = if (page == SettingsPage.TOP) SettingsPage.APPEARANCE else page
 
     @Composable
+    fun CategoryRow(icon: ImageVector, target: SettingsPage, summary: String) = SettingsCategoryRow(
+        icon = icon,
+        title = target.title,
+        summary = summary,
+        inPane = twoPane,
+        selected = twoPane && detailPage == target,
+        onClick = { page = target },
+    )
+
+    @Composable
     fun SettingsPageBody(target: SettingsPage) {
                 when (target) {
                     SettingsPage.TOP -> {
+                        val compactProfile = layout.isCoverScreen || twoPane
+                        val listPadding = if (twoPane) 8.dp else 16.dp
                         if (loggedIn) {
                             Surface(
                                 shape = RoundedCornerShape(24.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    .padding(horizontal = listPadding, vertical = 8.dp),
                             ) {
                                 Row(
-                                    Modifier.fillMaxWidth().padding(if (layout.isCoverScreen) 12.dp else 16.dp),
+                                    Modifier.fillMaxWidth().padding(if (compactProfile) 12.dp else 16.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Avatar(
@@ -220,13 +258,13 @@ fun SettingsScreen(
                                         profileAvatar.orEmpty(),
                                         key = profileId ?: "me",
                                         isGroup = false,
-                                        size = if (layout.isCoverScreen) 44.dp else 64.dp,
+                                        size = if (compactProfile) 44.dp else 64.dp,
                                     )
-                                    Spacer(Modifier.width(if (layout.isCoverScreen) 12.dp else 16.dp))
+                                    Spacer(Modifier.width(if (compactProfile) 12.dp else 16.dp))
                                     Column {
                                         Text(
                                             profileName ?: "Zalo account",
-                                            style = if (layout.isCoverScreen) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                                            style = if (compactProfile) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -255,42 +293,41 @@ fun SettingsScreen(
                         }
                         Spacer(Modifier.height(8.dp))
                         ExpressiveSettingsGroup(
+                            horizontalPadding = listPadding,
                             items = buildList<@Composable () -> Unit> {
-                                add { SettingsCategoryRow(Icons.Outlined.Palette, "Appearance", appearanceSummary) { page = SettingsPage.APPEARANCE } }
+                                add { CategoryRow(Icons.Outlined.Palette, SettingsPage.APPEARANCE, appearanceSummary) }
                                 add {
-                                    SettingsCategoryRow(
+                                    CategoryRow(
                                         Icons.Outlined.Lock,
-                                        "Privacy & security",
+                                        SettingsPage.PRIVACY,
                                         if (store.appLockEnabled) "App lock on" else "App lock off",
-                                    ) { page = SettingsPage.PRIVACY }
+                                    )
                                 }
                                 add {
-                                    SettingsCategoryRow(
+                                    CategoryRow(
                                         Icons.Outlined.Notifications,
-                                        "Notifications & calls",
+                                        SettingsPage.NOTIFICATIONS,
                                         if (current.onDevice) "Incoming calls, one-time codes" else "One-time codes",
-                                    ) { page = SettingsPage.NOTIFICATIONS }
+                                    )
                                 }
                                 add {
-                                    SettingsCategoryRow(
+                                    CategoryRow(
                                         Icons.Outlined.ChatBubbleOutline,
-                                        "Chats",
+                                        SettingsPage.CHATS,
                                         if (hideOfficialAccounts) "Official accounts hidden" else "Official accounts shown",
-                                    ) { page = SettingsPage.CHATS }
+                                    )
                                 }
                                 add {
-                                    SettingsCategoryRow(Icons.Outlined.AutoAwesome, "Extras", "Optional features, all off at first") {
-                                        page = SettingsPage.EXTRAS
-                                    }
+                                    CategoryRow(Icons.Outlined.AutoAwesome, SettingsPage.EXTRAS, "Optional features, all off at first")
                                 }
-                                add { SettingsCategoryRow(Icons.Outlined.Cloud, "Connection", connectionSummary) { page = SettingsPage.CONNECTION } }
+                                add { CategoryRow(Icons.Outlined.Cloud, SettingsPage.CONNECTION, connectionSummary) }
                                 if (showAccount) {
                                     add {
-                                        SettingsCategoryRow(
+                                        CategoryRow(
                                             Icons.Outlined.ManageAccounts,
-                                            "Account",
+                                            SettingsPage.ACCOUNT,
                                             if (loggedIn) "Sync, restart, log out" else "Restart Zalo service",
-                                        ) { page = SettingsPage.ACCOUNT }
+                                        )
                                     }
                                 }
                             },
@@ -299,8 +336,9 @@ fun SettingsScreen(
                             Spacer(Modifier.height(16.dp))
                             ExpressiveSettingsGroup(
                                 modifier = Modifier.alpha(0.7f),
+                                horizontalPadding = listPadding,
                                 items = listOf<@Composable () -> Unit>(
-                                    { SettingsCategoryRow(Icons.Outlined.Code, "Developer", "Logs and debugging") { page = SettingsPage.DEVELOPER } },
+                                    { CategoryRow(Icons.Outlined.Code, SettingsPage.DEVELOPER, "Logs and debugging") },
                                 ),
                             )
                         }
@@ -673,63 +711,101 @@ fun SettingsScreen(
                 }
     }
 
-    Scaffold(
-        contentWindowInsets = safeSystemBarInsets(),
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-        topBar = {
-            AdaptiveTopAppBar(
-                title = { Text(if (twoPane) detailPage.title else page.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                navigationIcon = {
-                    if (!twoPane && page != SettingsPage.TOP) {
-                        IconButton(onClick = { page = SettingsPage.TOP }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    } else if (canGoBack) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                        }
-                    }
-                },
-                scrollBehavior = scrollBehavior,
-            )
-        },
-    ) { padding ->
-        if (twoPane) {
-            BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
-                val listWidth = adaptiveListPaneWidth(maxWidth.value.toInt(), layout.posture)
-                Row(Modifier.fillMaxSize()) {
-                    Column(
-                        Modifier
-                            .width(listWidth)
-                            .fillMaxHeight()
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        SettingsPageBody(SettingsPage.TOP)
-                        Spacer(Modifier.height(28.dp))
-                    }
-                    HingeDividerOrGap(layout.hingeGapWidthDp)
-                    AnimatedContent(
-                        targetState = detailPage,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        transitionSpec = {
-                            if (reducedMotion) EnterTransition.None togetherWith ExitTransition.None
-                            else fadeIn() togetherWith fadeOut()
+    if (twoPane) {
+        // Each pane has its own top bar and scrolls on its own, like the chat list beside an open chat.
+        val listInsets = WindowInsetsSides.Start + WindowInsetsSides.Vertical
+        val detailInsets = WindowInsetsSides.End + WindowInsetsSides.Vertical
+        Row(Modifier.fillMaxSize()) {
+            Scaffold(
+                modifier = Modifier
+                    .width(adaptiveListPaneWidth(layout.widthDp, layout.posture))
+                    .fillMaxHeight()
+                    .nestedScroll(scrollBehavior.nestedScrollConnection),
+                contentWindowInsets = safeSystemBarInsets().only(listInsets),
+                topBar = {
+                    AdaptiveTopAppBar(
+                        title = { Text(SettingsPage.TOP.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        navigationIcon = {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            }
                         },
-                        label = "settingsDetailPane",
-                    ) { target ->
-                        Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                            ReadableWidthContainer(maxWidth = 640.dp) {
-                                Column(Modifier.fillMaxWidth()) {
-                                    Spacer(Modifier.height(8.dp))
-                                    SettingsPageBody(target)
-                                    Spacer(Modifier.height(28.dp))
-                                }
+                        scrollBehavior = scrollBehavior,
+                        windowInsets = safeTopBarInsets().only(listInsets),
+                    )
+                },
+            ) { padding ->
+                Column(
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(padding),
+                ) {
+                    SettingsPageBody(SettingsPage.TOP)
+                    Spacer(Modifier.height(28.dp))
+                }
+            }
+            HingeDividerOrGap(layout.hingeGapWidthDp)
+            AnimatedContent(
+                targetState = detailPage,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                transitionSpec = {
+                    if (reducedMotion) EnterTransition.None togetherWith ExitTransition.None
+                    else fadeIn() togetherWith fadeOut()
+                },
+                label = "settingsDetailPane",
+            ) { target ->
+                val detailScroll = TopAppBarDefaults.pinnedScrollBehavior()
+                Scaffold(
+                    modifier = Modifier.nestedScroll(detailScroll.nestedScrollConnection),
+                    contentWindowInsets = safeSystemBarInsets().only(detailInsets),
+                    topBar = {
+                        TopAppBar(
+                            title = { Text(target.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            windowInsets = safeTopBarInsets().only(detailInsets),
+                            scrollBehavior = detailScroll,
+                        )
+                    },
+                ) { padding ->
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(padding),
+                    ) {
+                        ReadableWidthContainer(maxWidth = 640.dp) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Spacer(Modifier.height(8.dp))
+                                SettingsPageBody(target)
+                                Spacer(Modifier.height(28.dp))
                             }
                         }
                     }
                 }
             }
-        } else {
+        }
+    } else {
+        Scaffold(
+            contentWindowInsets = safeSystemBarInsets(),
+            modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+            topBar = {
+                AdaptiveTopAppBar(
+                    title = { Text(page.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = {
+                        if (page != SettingsPage.TOP) {
+                            IconButton(onClick = { page = SettingsPage.TOP }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            }
+                        } else if (canGoBack) {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            }
+                        }
+                    },
+                    scrollBehavior = scrollBehavior,
+                )
+            },
+        ) { padding ->
             AnimatedContent(
                 targetState = page,
                 modifier = Modifier.fillMaxSize(),
