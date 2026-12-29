@@ -73,22 +73,32 @@ class FoldableLayoutTest {
     }
 
     @Test
-    fun bookModeSupportsSeamlessCreaseAndPhysicalHinge() {
-        val seamlessCrease = FoldPosture(
+    fun bendingASeamlessFoldNeverMovesTheSplit() {
+        // What WindowManager reports for a seamless folding screen: the crease separates only while half-opened.
+        val flat = FoldPosture(
             orientation = FoldOrientation.VERTICAL,
-            isHalfOpened = true,
-            isSeparating = true,
+            isHalfOpened = false,
+            isSeparating = false,
             leftDp = 340f,
             topDp = 0f,
             rightDp = 340f,
             bottomDp = 840f,
         )
-        val seamlessLayout = computeFoldableLayout(680, 840, 680, seamlessCrease)
-        assertTrue(seamlessLayout.isBookMode)
-        assertEquals(340f, seamlessLayout.hingeLeftPaneWidthDp)
-        assertEquals(0f, seamlessLayout.hingeGapWidthDp)
-        assertEquals(340.dp, adaptiveListPaneWidth(680, seamlessCrease))
+        val bent = flat.copy(isHalfOpened = true, isSeparating = true)
+        assertTrue(computeFoldableLayout(680, 840, 680, bent).isBookMode)
+        for (posture in listOf(null, flat, bent)) {
+            val layout = computeFoldableLayout(680, 840, 680, posture)
+            assertTrue(layout.isTwoPane)
+            assertNull(layout.hingeLeftPaneWidthDp)
+            assertEquals(0f, layout.hingeGapWidthDp)
+            assertEquals(listPaneWidth(680), adaptiveListPaneWidth(680, posture))
+            // Nor does bending switch a narrower window between one and two panes.
+            assertFalse(computeFoldableLayout(560, 840, 560, posture?.copy(leftDp = 280f, rightDp = 280f)).isTwoPane)
+        }
+    }
 
+    @Test
+    fun physicalHingeSplitsThePanes() {
         val physicalHinge = FoldPosture(
             orientation = FoldOrientation.VERTICAL,
             isHalfOpened = true,

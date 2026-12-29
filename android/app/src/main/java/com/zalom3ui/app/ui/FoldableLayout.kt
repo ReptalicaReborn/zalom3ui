@@ -48,6 +48,9 @@ import kotlinx.coroutines.flow.emptyFlow
 /** Minimum width (dp) each side of a vertical hinge must have before snapping a two-pane split to it. */
 internal const val MIN_VERTICAL_HINGE_PANE_DP = 220f
 
+/** A vertical fold wider than this (dp) is a physical hinge between two screens; a seamless crease is about 0dp wide. */
+internal const val MIN_PHYSICAL_HINGE_DP = 1f
+
 /** Minimum height (dp) each half of a horizontal half-opened hinge must have before entering tabletop mode. */
 internal const val MIN_HORIZONTAL_HINGE_PANE_DP = 180f
 
@@ -107,18 +110,10 @@ data class FoldableLayoutState(
     val isBookMode: Boolean get() = posture?.isBookMode == true
     val isTabletopMode: Boolean get() = posture?.isTabletopMode == true
 
-    /** Left pane width aligned to a vertical separating hinge when both panes stay usable. */
-    val hingeLeftPaneWidthDp: Float?
-        get() {
-            val p = posture ?: return null
-            if (p.orientation != FoldOrientation.VERTICAL || !p.isSeparating) return null
-            if (p.leftDp > p.rightDp || p.rightDp > widthDp) return null
-            if (p.leftDp < MIN_VERTICAL_HINGE_PANE_DP) return null
-            if ((widthDp - p.rightDp) < MIN_VERTICAL_HINGE_PANE_DP) return null
-            return p.leftDp
-        }
+    /** Left pane width aligned to a physical vertical hinge when both panes stay usable (see [physicalHingeLeftDp]). */
+    val hingeLeftPaneWidthDp: Float? get() = physicalHingeLeftDp(widthDp, posture)
 
-    /** Width of the vertical hinge gap to leave empty between panes (0dp on seamless OLED creases). */
+    /** Width of the vertical hinge gap to leave empty between panes (0dp without a physical hinge). */
     val hingeGapWidthDp: Float
         get() = if (hingeLeftPaneWidthDp != null) posture!!.widthDp.coerceAtLeast(0f) else 0f
 
@@ -137,7 +132,7 @@ data class FoldableLayoutState(
     val hingeGapHeightDp: Float
         get() = if (hingeTopPaneHeightDp != null) posture!!.heightDp.coerceAtLeast(0f) else 0f
 
-    /** True on unfolded book folds, book mode with separating hinge, and tablets (not phone landscape or narrow split-screen). */
+    /** True on unfolded book folds, dual-screen devices with a physical hinge, and tablets (not phone landscape or narrow split-screen). */
     val isTwoPane: Boolean
         get() = (widthDp >= 600 && heightDp >= 480) || hingeLeftPaneWidthDp != null
 }
@@ -171,18 +166,26 @@ fun computeFoldableLayout(
     )
 }
 
-/** List pane width snapped to a separating vertical hinge when valid, otherwise falling back to [listPaneWidth]. */
-fun adaptiveListPaneWidth(windowWidthDp: Int, posture: FoldPosture? = null): Dp {
-    val hingeLeft = posture?.takeIf {
-        it.orientation == FoldOrientation.VERTICAL &&
-            it.isSeparating &&
-            it.leftDp <= it.rightDp &&
-            it.rightDp <= windowWidthDp &&
-            it.leftDp >= MIN_VERTICAL_HINGE_PANE_DP &&
-            (windowWidthDp - it.rightDp) >= MIN_VERTICAL_HINGE_PANE_DP
-    }?.leftDp
-    return hingeLeft?.dp ?: listPaneWidth(windowWidthDp)
-}
+/**
+ * Left edge (dp) of a vertical hinge that physically splits the window, or null when there is none or a pane beside it
+ * would be too narrow.
+ *
+ * A seamless folding screen is deliberately not snapped to. Its crease only counts as separating while half-opened, so
+ * a split that followed it would jump between two widths each time the phone is bent or flattened. A physical hinge
+ * takes up space on the screen in every posture, so a split placed there stays put.
+ */
+internal fun physicalHingeLeftDp(windowWidthDp: Int, posture: FoldPosture?): Float? = posture?.takeIf {
+    it.orientation == FoldOrientation.VERTICAL &&
+        it.isSeparating &&
+        it.widthDp > MIN_PHYSICAL_HINGE_DP &&
+        it.rightDp <= windowWidthDp &&
+        it.leftDp >= MIN_VERTICAL_HINGE_PANE_DP &&
+        (windowWidthDp - it.rightDp) >= MIN_VERTICAL_HINGE_PANE_DP
+}?.leftDp
+
+/** List pane width: up to a physical vertical hinge when there is one, otherwise [listPaneWidth]. */
+fun adaptiveListPaneWidth(windowWidthDp: Int, posture: FoldPosture? = null): Dp =
+    physicalHingeLeftDp(windowWidthDp, posture)?.dp ?: listPaneWidth(windowWidthDp)
 
 /** Maximum chat bubble width tuned for narrow outer/cover screens and wide inner displays. */
 fun adaptiveBubbleMaxWidth(paneWidth: Dp): Dp = if (paneWidth < 340.dp) {
@@ -373,7 +376,7 @@ fun ReadableWidthContainer(
 /** Renders an empty hinge spacer for physical separating hinges, or a crisp [VerticalDivider] on seamless creases/flat screens. */
 @Composable
 fun HingeDividerOrGap(gapWidthDp: Float) {
-    if (gapWidthDp > 1f) {
+    if (gapWidthDp > MIN_PHYSICAL_HINGE_DP) {
         Spacer(
             Modifier
                 .width(gapWidthDp.dp)

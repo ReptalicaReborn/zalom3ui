@@ -280,10 +280,11 @@ fun expressiveGroupItemShape(index: Int, count: Int): RoundedCornerShape = when 
 fun ExpressiveSettingsGroup(
     items: List<@Composable () -> Unit>,
     modifier: Modifier = Modifier,
+    horizontalPadding: Dp = 16.dp,
 ) {
     if (items.isEmpty()) return
     Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        modifier = modifier.fillMaxWidth().padding(horizontal = horizontalPadding),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         items.forEachIndexed { index, item ->

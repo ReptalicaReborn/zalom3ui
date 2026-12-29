@@ -28,7 +28,7 @@ fun listPaneWidth(screenWidthDp: Int): Dp = if (screenWidthDp < 700) {
 
 /**
  * The home screen: on a phone just the chat list ([list]); on an unfolded foldable or tablet ([wide]) the list on the
- * left and the open chat ([chatPane]) on the right, snapping to a separating hinge when present.
+ * left and the open chat ([chatPane]) on the right, split at a physical hinge when present.
  */
 @Composable
 fun TwoPaneHome(
